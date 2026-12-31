@@ -40,6 +40,8 @@ export class VerticalMenuController {
     this.flyoutPath = [];    // Array of folder nodes currently open as cascading submenus
     this.drillStack = [];    // Array of folder nodes drilled into
     this.expandedIds = new Set();
+    this._animFlyoutDepth = null;
+    this._animDrillDirection = null;
     this.contextMenuEl = null;
     this.toastEl = null;
     this.toastTimer = null;
@@ -139,6 +141,9 @@ export class VerticalMenuController {
     levels.forEach((level, depth) => {
       const col = document.createElement("div");
       col.className = "vm-flyout-column";
+      if (this._animFlyoutDepth === depth) {
+        col.classList.add("vm-anim-flyout-in");
+      }
       col.setAttribute("role", "menu");
       col.dataset.depth = String(depth);
 
@@ -188,19 +193,22 @@ export class VerticalMenuController {
       wrapper.appendChild(col);
     });
 
+    this._animFlyoutDepth = null;
     this.stageEl.appendChild(wrapper);
 
     // Ensure the newest submenu column is scrolled into view if overflowed horizontally
     if (wrapper.scrollWidth > wrapper.clientWidth) {
-      wrapper.scrollLeft = wrapper.scrollWidth;
+      wrapper.scrollTo({ left: wrapper.scrollWidth, behavior: "smooth" });
     }
   }
 
   _toggleFlyoutFolder(depth, folder) {
     if (this.flyoutPath[depth]?.id === folder.id) {
       this.flyoutPath = this.flyoutPath.slice(0, depth);
+      this._animFlyoutDepth = null;
     } else {
       this.flyoutPath = [...this.flyoutPath.slice(0, depth), folder];
+      this._animFlyoutDepth = depth + 1;
     }
     this.render();
   }
@@ -248,6 +256,7 @@ export class VerticalMenuController {
 
       backBtn.addEventListener("click", () => {
         this.drillStack.pop();
+        this._animDrillDirection = "back";
         this.render();
       });
       nav.appendChild(backBtn);
@@ -263,6 +272,7 @@ export class VerticalMenuController {
         rootCrumb.textContent = this.sourceMeta.title || "Root";
         rootCrumb.addEventListener("click", () => {
           this.drillStack = [];
+          this._animDrillDirection = "back";
           this.render();
         });
         crumbs.appendChild(rootCrumb);
@@ -278,8 +288,11 @@ export class VerticalMenuController {
           btn.className = "vm-crumb-btn";
           btn.textContent = folder.title;
           btn.addEventListener("click", () => {
-            this.drillStack = this.drillStack.slice(0, idx + 1);
-            this.render();
+            if (idx + 1 < this.drillStack.length) {
+              this.drillStack = this.drillStack.slice(0, idx + 1);
+              this._animDrillDirection = "back";
+              this.render();
+            }
           });
           crumbs.appendChild(btn);
         });
@@ -292,6 +305,12 @@ export class VerticalMenuController {
 
     const col = document.createElement("div");
     col.className = "vm-menu-column";
+    if (this._animDrillDirection === "forward") {
+      col.classList.add("vm-anim-drill-forward");
+    } else if (this._animDrillDirection === "back") {
+      col.classList.add("vm-anim-drill-back");
+    }
+    this._animDrillDirection = null;
     col.setAttribute("role", "menu");
 
     if (!currentItems || currentItems.length === 0) {
@@ -302,6 +321,7 @@ export class VerticalMenuController {
           depth: 0,
           onFolderActivate: (folder) => {
             this.drillStack.push(folder);
+            this._animDrillDirection = "forward";
             this.render();
           },
         });
@@ -341,24 +361,17 @@ export class VerticalMenuController {
 
       if (item.type === "folder") {
         const isExpanded = this.expandedIds.has(item.id);
-        const btn = this._createMenuItem(item, {
-          isTreeFolder: true,
-          isExpanded,
-          onFolderActivate: async (folder) => {
-            if (this.expandedIds.has(folder.id)) {
-              this.expandedIds.delete(folder.id);
-            } else {
-              this.expandedIds.add(folder.id);
-            }
-            await saveExpandedIds(this.expandedIds);
-            this.render();
-          },
-        });
-        parentEl.appendChild(btn);
+        const collapseWrap = document.createElement("div");
+        collapseWrap.className = "vm-tree-collapse" + (isExpanded ? " is-open" : "");
+        const collapseInner = document.createElement("div");
+        collapseInner.className = "vm-tree-collapse-inner";
+        const childWrap = document.createElement("div");
+        childWrap.className = "vm-tree-children";
 
-        if (isExpanded) {
-          const childWrap = document.createElement("div");
-          childWrap.className = "vm-tree-children";
+        let childrenPopulated = false;
+        const populateChildren = () => {
+          if (childrenPopulated) return;
+          childrenPopulated = true;
           if (!item.children || item.children.length === 0) {
             const empty = document.createElement("div");
             empty.className = "vm-item-meta";
@@ -368,8 +381,45 @@ export class VerticalMenuController {
           } else {
             this._appendTreeNodes(childWrap, item.children);
           }
-          parentEl.appendChild(childWrap);
+        };
+
+        if (isExpanded) {
+          populateChildren();
         }
+
+        collapseInner.appendChild(childWrap);
+        collapseWrap.appendChild(collapseInner);
+
+        const btn = this._createMenuItem(item, {
+          isTreeFolder: true,
+          isExpanded,
+          onFolderActivate: async (folder) => {
+            const nowOpen = !this.expandedIds.has(folder.id);
+            if (nowOpen) {
+              this.expandedIds.add(folder.id);
+              populateChildren();
+            } else {
+              this.expandedIds.delete(folder.id);
+            }
+
+            // Animate smoothly in-place without destroying scroll position
+            btn.setAttribute("aria-expanded", String(nowOpen));
+            btn.classList.toggle("is-tree-expanded", nowOpen);
+            const oldIcon = btn.querySelector(".vm-icon-folder");
+            if (oldIcon) {
+              oldIcon.replaceWith(createSvgIcon(nowOpen ? "folderOpen" : "folder", "vm-icon vm-icon-folder"));
+            }
+            // Force layout before adding is-open so newly populated children animate smoothly from 0fr -> 1fr
+            if (nowOpen) {
+              void collapseWrap.offsetHeight;
+            }
+            collapseWrap.classList.toggle("is-open", nowOpen);
+            await saveExpandedIds(this.expandedIds);
+          },
+        });
+
+        parentEl.appendChild(btn);
+        parentEl.appendChild(collapseWrap);
         continue;
       }
 
@@ -441,6 +491,9 @@ export class VerticalMenuController {
     if (opts.isOpenFolder) {
       btn.classList.add("is-open-folder");
     }
+    if (opts.isTreeFolder && opts.isExpanded) {
+      btn.classList.add("is-tree-expanded");
+    }
 
     if (item.type === "folder") {
       btn.setAttribute("aria-haspopup", "menu");
@@ -468,12 +521,7 @@ export class VerticalMenuController {
         btn.appendChild(countEl);
       }
 
-      const chevronName = opts.isTreeFolder
-        ? opts.isExpanded
-          ? "chevronDown"
-          : "chevronRight"
-        : "chevronRight";
-      btn.appendChild(createSvgIcon(chevronName, "vm-icon vm-icon-chevron"));
+      btn.appendChild(createSvgIcon("chevronRight", "vm-icon vm-icon-chevron"));
 
       btn.addEventListener("click", (e) => {
         e.preventDefault();
@@ -749,6 +797,7 @@ export class VerticalMenuController {
       }
       if (this.mode === "drilldown" && this.drillStack.length > 0) {
         this.drillStack.pop();
+        this._animDrillDirection = "back";
         this.render();
         e.preventDefault();
         return;
@@ -811,6 +860,7 @@ export class VerticalMenuController {
         e.preventDefault();
       } else if (this.mode === "drilldown" && this.drillStack.length > 0) {
         this.drillStack.pop();
+        this._animDrillDirection = "back";
         this.render();
         requestAnimationFrame(() => {
           const first = this.stageEl.querySelector(".vm-item");

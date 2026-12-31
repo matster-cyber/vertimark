@@ -5,7 +5,7 @@ body {
   max-width: 790px;
   height: 520px;
   overflow: hidden;
-  transition: width 0.12s ease;
+  transition: width 0.22s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .vm-app {

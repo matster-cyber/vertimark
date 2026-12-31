@@ -4,6 +4,15 @@ All notable changes to **VertiMark** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.1] - 2026-12-31
+
+### Changed
+- **Smooth folder opening animations** across all three menu modes:
+  - **Flyout Submenus**: Newly opened submenu columns glide in smoothly (`210ms cubic-bezier(0.22, 1, 0.36, 1)`) without re-animating parent columns, paired with smoother popup width easing and horizontal scrolling.
+  - **Drill-Down Submenus**: Directional slide-in transitions when entering a folder or navigating back via the back button, breadcrumbs, or keyboard.
+  - **Collapsible Tree**: In-place CSS Grid expand/collapse animations (`0fr` ↔ `1fr`) with smoothly rotating folder chevrons that preserve scroll position.
+  - Respects `prefers-reduced-motion: reduce`.
+
 ## [1.2.0] - 2026-12-31
 
 ### Added

@@ -448,6 +448,11 @@ body {
   margin-left: auto;
   color: var(--vm-text-subtle);
   flex-shrink: 0;
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.vm-item.is-tree-expanded .vm-icon-chevron {
+  transform: rotate(90deg);
 }
 
 .vm-monogram {
@@ -512,11 +517,88 @@ body {
   background: var(--vm-border-subtle);
 }
 
-/* Tree Indentation */
+/* Tree Indentation & Smooth Expand/Collapse */
+.vm-tree-collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.18s ease;
+}
+
+.vm-tree-collapse.is-open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+.vm-tree-collapse-inner {
+  overflow: hidden;
+  min-height: 0;
+}
+
 .vm-tree-children {
   margin-left: 14px;
   padding-left: 6px;
   border-left: 1px solid var(--vm-border-subtle);
+}
+
+/* Smooth Folder Submenu Animations */
+@keyframes vmFlyoutIn {
+  from {
+    opacity: 0;
+    transform: translateX(-10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes vmDrillForward {
+  from {
+    opacity: 0;
+    transform: translateX(18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes vmDrillBack {
+  from {
+    opacity: 0;
+    transform: translateX(-18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.vm-anim-flyout-in {
+  animation: vmFlyoutIn 0.21s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.vm-anim-drill-forward {
+  animation: vmDrillForward 0.21s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.vm-anim-drill-back {
+  animation: vmDrillBack 0.21s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vm-tree-collapse,
+  .vm-icon-chevron {
+    transition: none;
+  }
+  .vm-anim-flyout-in,
+  .vm-anim-drill-forward,
+  .vm-anim-drill-back {
+    animation: none;
+  }
 }
 
 /* Empty State */
