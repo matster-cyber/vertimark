@@ -53,6 +53,11 @@
             <select id="browserParentSelect" class="opt-select"></select>
           </div>
 
+          <label class="opt-checkbox">
+            <input id="dedupImportChk" type="checkbox">
+            <span>Skip duplicate URLs on import</span>
+          </label>
+
           <div class="opt-actions">
             <button id="confirmImportBtn" type="button" class="opt-btn opt-btn-primary">Import Bookmarks</button>
             <button id="cancelImportBtn" type="button" class="opt-btn">Cancel</button>
@@ -131,6 +136,15 @@
               <option value="globe">Simple Globe Icons</option>
             </select>
           </div>
+
+          <div class="opt-field">
+            <label for="sortOrderSelect">Folder Sort Order</label>
+            <select id="sortOrderSelect" class="opt-select">
+              <option value="manual">Manual (Drag &amp; Drop Order)</option>
+              <option value="folders_first">Folders First (A–Z)</option>
+              <option value="name_asc">Alphabetical (A–Z)</option>
+            </select>
+          </div>
         </div>
 
         <div class="opt-toggles">
@@ -141,6 +155,10 @@
           <label class="opt-checkbox">
             <input id="hideEmptyRootsChk" type="checkbox">
             <span>Hide empty top-level Firefox folders (e.g. empty Mobile Bookmarks)</span>
+          </label>
+          <label class="opt-checkbox">
+            <input id="rememberLocationChk" type="checkbox">
+            <span>Remember last open folder when reopening VertiMark</span>
           </label>
         </div>
 

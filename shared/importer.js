@@ -1,8 +1,14 @@
 /**
- * 100% local bookmark parser and serializer.
- * Supports Netscape Bookmark HTML (Firefox, Chrome, Edge, Safari)
- * and JSON bookmark backups (Firefox native JSON & generic tree JSON).
+ * 100% local bookmark parser and serializer with security hardening:
+ *  - Strict URL scheme allowlist (blocks javascript:, data:, file:, etc.)
+ *  - File size & recursion depth guards against malformed / malicious inputs
+ *  - Safe plain-object normalization & optional duplicate URL removal
  */
+
+import { sanitizeBookmarkUrl } from "./url-safety.js";
+
+export const MAX_IMPORT_BYTES = 10 * 1024 * 1024; // 10 MB
+export const MAX_TREE_DEPTH = 32;
 
 let idCounter = 0;
 
@@ -11,11 +17,22 @@ function generateLocalId(prefix = "local") {
   return `${prefix}_${Date.now().toString(36)}_${idCounter.toString(36)}`;
 }
 
+function assertSafeSize(text) {
+  if (typeof text !== "string") {
+    throw new Error("Import payload must be text.");
+  }
+  if (text.length > MAX_IMPORT_BYTES) {
+    throw new Error(`Import file exceeds the ${(MAX_IMPORT_BYTES / (1024 * 1024)).toFixed(0)} MB safety limit.`);
+  }
+}
+
 /**
  * Parse a Netscape Bookmark HTML string into a normalized VertiMark tree.
  * Uses the browser's built-in DOMParser (completely local, no external libs).
  */
 export function parseBookmarksHtml(htmlText, fallbackTitle = "Imported Bookmarks") {
+  assertSafeSize(htmlText);
+
   const parser = new DOMParser();
   const doc = parser.parseFromString(htmlText, "text/html");
 
@@ -26,17 +43,21 @@ export function parseBookmarksHtml(htmlText, fallbackTitle = "Imported Bookmarks
 
   const h1 = doc.querySelector("h1");
   const rootTitle = (h1 && h1.textContent.trim()) || fallbackTitle;
+  const ctx = { skippedUnsafe: 0 };
 
-  const children = parseDlElement(topDl);
+  const children = parseDlElement(topDl, 0, ctx);
   return {
     id: generateLocalId("col"),
     title: rootTitle,
     type: "folder",
     children,
+    skippedUnsafe: ctx.skippedUnsafe,
   };
 }
 
-function parseDlElement(dl) {
+function parseDlElement(dl, depth, ctx) {
+  if (depth > MAX_TREE_DEPTH) return [];
+
   const items = [];
   const childNodes = Array.from(dl.children);
 
@@ -54,17 +75,16 @@ function parseDlElement(dl) {
     }
 
     if (tag === "P") {
-      // HTML5 parsers sometimes wrap nested items inside <p>; unwrap if it contains DT/DL/HR
       const nestedDl = el.querySelector(":scope > dl");
       if (nestedDl) {
-        items.push(...parseDlElement(nestedDl));
+        items.push(...parseDlElement(nestedDl, depth, ctx));
       } else {
         const innerNodes = Array.from(el.children);
         for (const inner of innerNodes) {
           if (inner.tagName.toUpperCase() === "HR") {
             items.push({ id: generateLocalId("sep"), type: "separator", title: "" });
           } else if (inner.tagName.toUpperCase() === "DT") {
-            const parsed = parseDtElement(inner, null);
+            const parsed = parseDtElement(inner, null, depth, ctx);
             if (parsed) items.push(parsed);
           }
         }
@@ -73,13 +93,12 @@ function parseDlElement(dl) {
     }
 
     if (tag === "DT") {
-      // Check if a <DL> is inside this <DT>, or is the immediate next sibling
       let nestedDl = el.querySelector(":scope > dl");
       if (!nestedDl) {
         const next = childNodes[i + 1];
         if (next && next.tagName.toUpperCase() === "DL") {
           nestedDl = next;
-          i += 1; // consume the sibling DL
+          i += 1;
         } else if (next && next.tagName.toUpperCase() === "P") {
           const pDl = next.querySelector(":scope > dl");
           if (pDl && next.children.length === 1) {
@@ -89,7 +108,7 @@ function parseDlElement(dl) {
         }
       }
 
-      const parsed = parseDtElement(el, nestedDl);
+      const parsed = parseDtElement(el, nestedDl, depth, ctx);
       if (parsed) {
         items.push(parsed);
       }
@@ -99,11 +118,11 @@ function parseDlElement(dl) {
   return items;
 }
 
-function parseDtElement(dt, nestedDl) {
+function parseDtElement(dt, nestedDl, depth, ctx) {
   const heading = dt.querySelector(":scope > h3, :scope > h1, :scope > h2");
   if (heading) {
     const title = heading.textContent.trim() || "Untitled Folder";
-    const children = nestedDl ? parseDlElement(nestedDl) : [];
+    const children = nestedDl ? parseDlElement(nestedDl, depth + 1, ctx) : [];
     return {
       id: generateLocalId("fld"),
       type: "folder",
@@ -114,14 +133,19 @@ function parseDtElement(dt, nestedDl) {
 
   const anchor = dt.querySelector(":scope > a");
   if (anchor) {
-    const url = (anchor.getAttribute("href") || "").trim();
-    const title = anchor.textContent.trim() || url || "Untitled Bookmark";
-    if (!url) return null;
+    const rawUrl = (anchor.getAttribute("href") || "").trim();
+    if (!rawUrl) return null;
+    const safeUrl = sanitizeBookmarkUrl(rawUrl, { allowAbout: true });
+    if (!safeUrl) {
+      ctx.skippedUnsafe += 1;
+      return null;
+    }
+    const title = anchor.textContent.trim() || safeUrl || "Untitled Bookmark";
     return {
       id: generateLocalId("bmk"),
       type: "bookmark",
       title,
-      url,
+      url: safeUrl,
     };
   }
 
@@ -139,30 +163,42 @@ function parseDtElement(dt, nestedDl) {
 
 /**
  * Parse a JSON bookmark export (supports Firefox native JSON backup & generic tree JSON).
+ * Strips unexpected keys (preventing prototype pollution) and enforces URL & depth safety.
  */
 export function parseBookmarksJson(jsonText, fallbackTitle = "Imported Bookmarks") {
+  assertSafeSize(jsonText);
+
   let raw;
   try {
-    raw = JSON.parse(jsonText);
+    raw = JSON.parse(jsonText, (key, value) => {
+      if (key === "__proto__" || key === "constructor" || key === "prototype") {
+        return undefined;
+      }
+      return value;
+    });
   } catch (err) {
     throw new Error(`Invalid JSON file: ${err.message}`);
   }
+
+  const ctx = { skippedUnsafe: 0 };
 
   if (Array.isArray(raw)) {
     return {
       id: generateLocalId("col"),
       title: fallbackTitle,
       type: "folder",
-      children: raw.map(normalizeJsonNode).filter(Boolean),
+      children: raw.map((n) => normalizeJsonNode(n, 0, ctx)).filter(Boolean),
+      skippedUnsafe: ctx.skippedUnsafe,
     };
   }
 
   if (raw && typeof raw === "object") {
-    const normalized = normalizeJsonNode(raw);
+    const normalized = normalizeJsonNode(raw, 0, ctx);
     if (normalized && normalized.type === "folder") {
       if (!normalized.title || normalized.title === "Untitled Folder") {
         normalized.title = fallbackTitle;
       }
+      normalized.skippedUnsafe = ctx.skippedUnsafe;
       return normalized;
     }
     if (normalized) {
@@ -171,6 +207,7 @@ export function parseBookmarksJson(jsonText, fallbackTitle = "Imported Bookmarks
         title: fallbackTitle,
         type: "folder",
         children: [normalized],
+        skippedUnsafe: ctx.skippedUnsafe,
       };
     }
   }
@@ -178,10 +215,9 @@ export function parseBookmarksJson(jsonText, fallbackTitle = "Imported Bookmarks
   throw new Error("Unrecognized JSON bookmark structure.");
 }
 
-function normalizeJsonNode(node) {
-  if (!node || typeof node !== "object") return null;
+function normalizeJsonNode(node, depth, ctx) {
+  if (!node || typeof node !== "object" || depth > MAX_TREE_DEPTH) return null;
 
-  // Separator detection (Firefox typeCode 3 or type "separator" or text/x-moz-place-separator)
   if (
     node.type === "separator" ||
     node.type === "text/x-moz-place-separator" ||
@@ -194,20 +230,28 @@ function normalizeJsonNode(node) {
     };
   }
 
-  // Bookmark detection
-  const url = typeof node.url === "string" ? node.url : typeof node.uri === "string" ? node.uri : null;
-  if (url && !Array.isArray(node.children)) {
-    // Skip Firefox smart place: queries when importing as plain links
-    if (url.startsWith("place:")) return null;
+  const rawUrl =
+    typeof node.url === "string"
+      ? node.url
+      : typeof node.uri === "string"
+        ? node.uri
+        : null;
+  if (rawUrl && !Array.isArray(node.children)) {
+    if (rawUrl.startsWith("place:")) return null;
+    const safeUrl = sanitizeBookmarkUrl(rawUrl, { allowAbout: true });
+    if (!safeUrl) {
+      ctx.skippedUnsafe += 1;
+      return null;
+    }
+    const rawTitle = typeof node.title === "string" ? node.title : safeUrl;
     return {
       id: generateLocalId("bmk"),
       type: "bookmark",
-      title: (node.title || url).trim(),
-      url: url.trim(),
+      title: rawTitle.trim() || safeUrl,
+      url: safeUrl,
     };
   }
 
-  // Folder detection
   if (
     Array.isArray(node.children) ||
     node.type === "folder" ||
@@ -215,17 +259,52 @@ function normalizeJsonNode(node) {
     node.typeCode === 2
   ) {
     const children = Array.isArray(node.children)
-      ? node.children.map(normalizeJsonNode).filter(Boolean)
+      ? node.children.map((child) => normalizeJsonNode(child, depth + 1, ctx)).filter(Boolean)
       : [];
+    const rawTitle = typeof node.title === "string" ? node.title : "Untitled Folder";
     return {
       id: generateLocalId("fld"),
       type: "folder",
-      title: (node.title || "Untitled Folder").trim(),
+      title: rawTitle.trim() || "Untitled Folder",
       children,
     };
   }
 
   return null;
+}
+
+/**
+ * Remove duplicate bookmark URLs within a tree (keeps first occurrence).
+ * Returns { children, removedCount }.
+ */
+export function deduplicateTree(nodes) {
+  const seen = new Set();
+  let removedCount = 0;
+
+  function filterList(list) {
+    const out = [];
+    for (const item of list || []) {
+      if (item.type === "bookmark" && item.url) {
+        const key = item.url.trim();
+        if (seen.has(key)) {
+          removedCount += 1;
+          continue;
+        }
+        seen.add(key);
+        out.push(item);
+      } else if (item.type === "folder") {
+        out.push({
+          ...item,
+          children: filterList(item.children),
+        });
+      } else {
+        out.push(item);
+      }
+    }
+    return out;
+  }
+
+  return { children: filterList(nodes), removedCount };
 }
 
 /**
@@ -277,7 +356,9 @@ export function exportToNetscapeHtml(nodes, title = "VertiMark Bookmarks") {
       if (item.type === "separator") {
         lines.push(`${pad}<HR>`);
       } else if (item.type === "bookmark" && item.url) {
-        lines.push(`${pad}<DT><A HREF="${escapeHtml(item.url)}">${escapeHtml(item.title || item.url)}</A>`);
+        const safeUrl = sanitizeBookmarkUrl(item.url, { allowAbout: true });
+        if (!safeUrl) continue;
+        lines.push(`${pad}<DT><A HREF="${escapeHtml(safeUrl)}">${escapeHtml(item.title || safeUrl)}</A>`);
       } else if (item.type === "folder") {
         lines.push(`${pad}<DT><H3>${escapeHtml(item.title || "Folder")}</H3>`);
         lines.push(`${pad}<DL><p>`);

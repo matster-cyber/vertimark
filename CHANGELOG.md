@@ -4,6 +4,30 @@ All notable changes to **VertiMark** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0] - 2026-12-31
+
+### Added — Functionality
+- **Drag-and-Drop Reordering & Moving**: Drag bookmarks and folders to reorder them or drop them into another folder (in both Firefox Bookmarks and local VertiMark collections), with visual drop-line/drop-into indicators and cycle protection.
+- **"Move to Folder..." Context Action**: Right-click any bookmark or folder to move it via an inline folder picker.
+- **Edit Bookmark (Title + URL)**: Right-click any bookmark and choose **Edit Bookmark...** to update both title and URL inline without leaving the popup.
+- **Inline New Subfolder Dialog**: Replaced `window.prompt()` with an in-extension inline dialog so creating subfolders never closes the Firefox toolbar popup.
+- **Delete Confirmation, Undo & Bulk-Open Safety Guard**:
+  - Deleting a non-empty folder prompts an inline confirmation dialog.
+  - Deleting items from local VertiMark collections shows a 5-second **Undo** toast button to restore the item/folder immediately.
+  - Opening more than 12 bookmarks at once with **Open All in Tabs** asks for inline confirmation first.
+- **Collection Renaming, Sorting & Duplicate Detection**:
+  - Inline **Rename** button for local collections on the Options page.
+  - New **Folder Sort Order** preference (`Manual`, `Folders First (A–Z)`, `Alphabetical (A–Z)`).
+  - Live duplicate-URL notice in the **Add to Bookmarks** / **`+`** drawer, plus a **Skip duplicate URLs on import** checkbox in Options.
+- **Remember Last Open Folder**: Persists and restores open flyout/drill-down folders per source across popup re-opens (configurable in Options).
+
+### Security
+- **Strict URL Scheme Allowlist** (`shared/url-safety.js`): Blocks dangerous URL schemes (`javascript:`, `data:`, `vbscript:`, `file:`, etc.) across HTML/JSON import, manual creation, editing, and bookmark opening — allowing only `http:`, `https:`, and safe Firefox `about:` pages.
+- **Zero `innerHTML` Sinks**: Rewrote SVG icon construction in `shared/icons.js` to use pure `document.createElementNS` DOM APIs and replaced all `.innerHTML = ""` clears with `.replaceChildren()` across the entire extension.
+- **Import Size, Depth & Prototype Pollution Guards**: Enforced a 10 MB file size cap, 32-level nesting depth cap, and `__proto__`/`constructor`/`prototype` key stripping in `shared/importer.js`.
+- **Hardened CSP & AMO Data-Collection Attestation**: Added `object-src 'none'; base-uri 'none'; form-action 'none';` to `manifest.json` CSP and declared `data_collection_permissions: { required: ["none"] }`.
+- **Local Storage Quota Handling**: Wrapped `browser.storage.local.set` writes with clear quota-exceeded error handling instead of silent failures.
+
 ## [1.4.0] - 2026-12-31
 
 ### Added

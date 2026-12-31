@@ -66,7 +66,7 @@ function resizePopupForColumns(columnCount) {
 
 async function populateSources() {
   const collections = await getLocalCollections();
-  sourceSelect.innerHTML = "";
+  sourceSelect.replaceChildren();
 
   const browserOpt = document.createElement("option");
   browserOpt.value = "browser";
@@ -97,7 +97,7 @@ async function refresh() {
   menu.setSettings(settings);
   menu.setMode(settings.popupMode || "flyout");
   updateModeButtons(menu.mode);
-  menu.setData(active.items, active);
+  await menu.setData(active.items, active);
   if (quickBookmark) await quickBookmark.updateIndicator();
 }
 

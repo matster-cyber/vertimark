@@ -5,14 +5,17 @@ import {
   getBrowserBookmarksTree,
   getLocalCollections,
   saveLocalCollection,
+  renameLocalCollection,
   deleteLocalCollection,
   importTreeIntoBrowser,
   subscribeToChanges,
   applyAppearance,
 } from "../shared/bookmarks-service.js";
 import {
+  MAX_IMPORT_BYTES,
   parseBookmarksHtml,
   parseBookmarksJson,
+  deduplicateTree,
   countTreeStats,
   exportToNetscapeHtml,
   exportToJson,
@@ -27,6 +30,7 @@ const collectionTitleInput = document.getElementById("collectionTitleInput");
 const importTargetSelect = document.getElementById("importTargetSelect");
 const browserParentField = document.getElementById("browserParentField");
 const browserParentSelect = document.getElementById("browserParentSelect");
+const dedupImportChk = document.getElementById("dedupImportChk");
 const confirmImportBtn = document.getElementById("confirmImportBtn");
 const cancelImportBtn = document.getElementById("cancelImportBtn");
 const importStatus = document.getElementById("importStatus");
@@ -41,8 +45,10 @@ const defaultRootSelect = document.getElementById("defaultRootSelect");
 const themeSelect = document.getElementById("themeSelect");
 const densitySelect = document.getElementById("densitySelect");
 const iconStyleSelect = document.getElementById("iconStyleSelect");
+const sortOrderSelect = document.getElementById("sortOrderSelect");
 const openInNewTabChk = document.getElementById("openInNewTabChk");
 const hideEmptyRootsChk = document.getElementById("hideEmptyRootsChk");
+const rememberLocationChk = document.getElementById("rememberLocationChk");
 const settingsStatus = document.getElementById("settingsStatus");
 
 let pendingTree = null;
@@ -68,6 +74,17 @@ async function handleSelectedFile(file) {
   if (!file) return;
   setStatus(importStatus, "");
 
+  if (file.size > MAX_IMPORT_BYTES) {
+    pendingTree = null;
+    importPreview.hidden = true;
+    setStatus(
+      importStatus,
+      `File is too large (${(file.size / (1024 * 1024)).toFixed(1)} MB). Max allowed size is ${(MAX_IMPORT_BYTES / (1024 * 1024)).toFixed(0)} MB.`,
+      true
+    );
+    return;
+  }
+
   try {
     const text = await file.text();
     const lower = file.name.toLowerCase();
@@ -84,6 +101,13 @@ async function handleSelectedFile(file) {
     previewStats.textContent = `${stats.bookmarks} bookmarks · ${stats.folders} folders`;
     collectionTitleInput.value = pendingTree.title || baseName;
     importPreview.hidden = false;
+
+    if (pendingTree.skippedUnsafe > 0) {
+      setStatus(
+        importStatus,
+        `Security notice: Skipped ${pendingTree.skippedUnsafe} unsafe/unsupported URL(s).`
+      );
+    }
   } catch (err) {
     pendingTree = null;
     importPreview.hidden = true;
@@ -93,7 +117,7 @@ async function handleSelectedFile(file) {
 
 async function renderCollections() {
   const collections = await getLocalCollections();
-  collectionsList.innerHTML = "";
+  collectionsList.replaceChildren();
 
   if (collections.length === 0) {
     const empty = document.createElement("div");
@@ -119,8 +143,7 @@ async function renderCollections() {
     meta.className = "opt-collection-meta";
     meta.textContent = `${stats.bookmarks} bookmarks · ${stats.folders} folders`;
 
-    info.appendChild(title);
-    info.appendChild(meta);
+    info.append(title, meta);
 
     const actions = document.createElement("div");
     actions.className = "opt-collection-actions";
@@ -132,6 +155,49 @@ async function renderCollections() {
     useBtn.addEventListener("click", async () => {
       await saveSettings({ activeSource: `collection:${col.id}` });
       setStatus(importStatus, `Switched menu source to "${col.title}".`);
+    });
+
+    const renameBtn = document.createElement("button");
+    renameBtn.type = "button";
+    renameBtn.className = "opt-btn opt-btn-sm";
+    renameBtn.textContent = "Rename";
+    renameBtn.addEventListener("click", () => {
+      const input = document.createElement("input");
+      input.type = "text";
+      input.className = "opt-input";
+      input.value = col.title;
+      input.style.height = "26px";
+
+      title.replaceWith(input);
+      input.focus();
+      input.select();
+
+      let done = false;
+      const commit = async (save) => {
+        if (done) return;
+        done = true;
+        const nextTitle = input.value.trim();
+        if (save && nextTitle && nextTitle !== col.title) {
+          try {
+            await renameLocalCollection(col.id, nextTitle);
+            setStatus(importStatus, `Renamed collection to "${nextTitle}".`);
+          } catch (err) {
+            setStatus(importStatus, err.message, true);
+          }
+        }
+        await renderCollections();
+      };
+
+      input.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          commit(true);
+        } else if (e.key === "Escape") {
+          e.preventDefault();
+          commit(false);
+        }
+      });
+      input.addEventListener("blur", () => commit(true));
     });
 
     const expBtn = document.createElement("button");
@@ -158,7 +224,7 @@ async function renderCollections() {
       setStatus(importStatus, `Deleted local collection "${col.title}".`);
     });
 
-    actions.append(useBtn, expBtn, delBtn);
+    actions.append(useBtn, renameBtn, expBtn, delBtn);
     row.append(info, actions);
     collectionsList.appendChild(row);
   }
@@ -168,10 +234,14 @@ async function init() {
   const settings = await getSettings();
   applyAppearance(settings);
 
-  // Populate Firefox root folders
   const roots = await getBrowserRoots();
-  defaultRootSelect.innerHTML = '<option value="all">All Bookmark Folders</option>';
-  browserParentSelect.innerHTML = "";
+  defaultRootSelect.replaceChildren();
+  const allOpt = document.createElement("option");
+  allOpt.value = "all";
+  allOpt.textContent = "All Bookmark Folders";
+  defaultRootSelect.appendChild(allOpt);
+
+  browserParentSelect.replaceChildren();
 
   for (const r of roots) {
     const opt1 = document.createElement("option");
@@ -189,19 +259,19 @@ async function init() {
     browserParentSelect.value = "unfiled_____";
   }
 
-  // Hydrate settings controls
   popupModeSelect.value = settings.popupMode;
   sidebarModeSelect.value = settings.sidebarMode;
   defaultRootSelect.value = settings.defaultRoot || "all";
   themeSelect.value = settings.theme;
   densitySelect.value = settings.density;
   iconStyleSelect.value = settings.iconStyle;
+  sortOrderSelect.value = settings.sortOrder || "manual";
   openInNewTabChk.checked = Boolean(settings.openInNewTab);
   hideEmptyRootsChk.checked = Boolean(settings.hideEmptyRoots);
+  rememberLocationChk.checked = settings.rememberLocation !== false;
 
   await renderCollections();
 
-  // Drag & drop + file picker
   fileInput.addEventListener("change", () => {
     if (fileInput.files && fileInput.files[0]) {
       handleSelectedFile(fileInput.files[0]);
@@ -237,22 +307,35 @@ async function init() {
 
   confirmImportBtn.addEventListener("click", async () => {
     if (!pendingTree) return;
-    pendingTree.title = collectionTitleInput.value.trim() || pendingTree.title || "Imported Bookmarks";
+    const treeToImport = {
+      ...pendingTree,
+      title: collectionTitleInput.value.trim() || pendingTree.title || "Imported Bookmarks",
+      children: pendingTree.children,
+    };
+
+    let dedupNote = "";
+    if (dedupImportChk.checked) {
+      const deduped = deduplicateTree(treeToImport.children);
+      treeToImport.children = deduped.children;
+      if (deduped.removedCount > 0) {
+        dedupNote = ` (skipped ${deduped.removedCount} duplicate URL${deduped.removedCount === 1 ? "" : "s"})`;
+      }
+    }
 
     confirmImportBtn.disabled = true;
     try {
       if (importTargetSelect.value === "browser") {
         const parentId = browserParentSelect.value || "unfiled_____";
-        const result = await importTreeIntoBrowser(pendingTree, parentId);
+        const result = await importTreeIntoBrowser(treeToImport, parentId);
         setStatus(
           importStatus,
-          `Imported ${result.createdBookmarks} bookmarks and ${result.createdFolders} folders into Firefox Bookmarks.`
+          `Imported ${result.createdBookmarks} bookmarks and ${result.createdFolders} folders into Firefox Bookmarks${dedupNote}.`
         );
       } else {
-        const saved = await saveLocalCollection(pendingTree);
+        const saved = await saveLocalCollection(treeToImport);
         await saveSettings({ activeSource: `collection:${saved.id}` });
         await renderCollections();
-        setStatus(importStatus, `Saved "${saved.title}" locally and selected it in VertiMark.`);
+        setStatus(importStatus, `Saved "${saved.title}" locally and selected it in VertiMark${dedupNote}.`);
       }
       pendingTree = null;
       importPreview.hidden = true;
@@ -263,7 +346,6 @@ async function init() {
     }
   });
 
-  // Export live browser bookmarks
   exportBrowserHtmlBtn.addEventListener("click", async () => {
     const items = await getBrowserBookmarksTree({ defaultRoot: "all", hideEmptyRoots: true });
     const html = exportToNetscapeHtml(items, "Firefox Bookmarks");
@@ -276,20 +358,25 @@ async function init() {
     downloadFile(json, "vertimark-bookmarks.json", "application/json;charset=utf-8");
   });
 
-  // Save settings on any change
   const saveCurrentSettings = async () => {
-    const updated = await saveSettings({
-      popupMode: popupModeSelect.value,
-      sidebarMode: sidebarModeSelect.value,
-      defaultRoot: defaultRootSelect.value,
-      theme: themeSelect.value,
-      density: densitySelect.value,
-      iconStyle: iconStyleSelect.value,
-      openInNewTab: openInNewTabChk.checked,
-      hideEmptyRoots: hideEmptyRootsChk.checked,
-    });
-    applyAppearance(updated);
-    setStatus(settingsStatus, "Settings saved locally.");
+    try {
+      const updated = await saveSettings({
+        popupMode: popupModeSelect.value,
+        sidebarMode: sidebarModeSelect.value,
+        defaultRoot: defaultRootSelect.value,
+        theme: themeSelect.value,
+        density: densitySelect.value,
+        iconStyle: iconStyleSelect.value,
+        sortOrder: sortOrderSelect.value,
+        openInNewTab: openInNewTabChk.checked,
+        hideEmptyRoots: hideEmptyRootsChk.checked,
+        rememberLocation: rememberLocationChk.checked,
+      });
+      applyAppearance(updated);
+      setStatus(settingsStatus, "Settings saved locally.");
+    } catch (err) {
+      setStatus(settingsStatus, err.message, true);
+    }
   };
 
   for (const el of [
@@ -299,8 +386,10 @@ async function init() {
     themeSelect,
     densitySelect,
     iconStyleSelect,
+    sortOrderSelect,
     openInNewTabChk,
     hideEmptyRootsChk,
+    rememberLocationChk,
   ]) {
     el.addEventListener("change", saveCurrentSettings);
   }
@@ -311,6 +400,8 @@ async function init() {
     themeSelect.value = latest.theme;
     popupModeSelect.value = latest.popupMode;
     sidebarModeSelect.value = latest.sidebarMode;
+    sortOrderSelect.value = latest.sortOrder || "manual";
+    rememberLocationChk.checked = latest.rememberLocation !== false;
     await renderCollections();
   });
 }

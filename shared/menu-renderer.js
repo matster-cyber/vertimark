@@ -1,28 +1,50 @@
 /**
  * Vertical bookmark menu renderer for VertiMark.
  * Supports:
- *   1. "flyout"    — Classic cascading browser menu with click-to-open submenus
+ *   1. "flyout"    — Classic cascading browser menu with smooth click-to-open submenus
  *   2. "drilldown" — Firefox AppMenu-style vertical subviews with breadcrumbs
  *   3. "tree"      — Collapsible nested vertical tree
- * Plus instant local search, keyboard navigation, and right-click context menu.
+ * Plus instant search, drag-and-drop move/reorder, inline rename/edit/move/confirm,
+ * Undo for local deletes, keyboard navigation, and optional location persistence.
  */
 
 import { createSvgIcon, createBookmarkBadge, extractDomainInfo } from "./icons.js";
+import { countTreeStats } from "./importer.js";
 import {
+  BULK_OPEN_WARN_THRESHOLD,
   openBookmarkUrl,
   openAllInFolder,
   bookmarkCurrentTab,
   createBrowserSubfolder,
   renameBrowserNode,
+  updateBrowserBookmark,
+  moveBrowserNode,
   renameItemInLocalCollection,
+  updateItemInLocalCollection,
+  moveItemInLocalCollection,
   deleteBrowserNode,
   deleteItemFromLocalCollection,
+  restoreItemToLocalCollection,
   getActiveTabInfo,
   addBookmarkToLocalCollection,
   createSubfolderInLocalCollection,
+  listBrowserFolders,
+  listCollectionFolders,
+  getLocalCollections,
   getExpandedIds,
   saveExpandedIds,
+  getSavedNavState,
+  saveNavState,
+  saveSettings,
 } from "./bookmarks-service.js";
+
+const PROTECTED_ROOT_IDS = new Set([
+  "root________",
+  "menu________",
+  "toolbar_____",
+  "unfiled_____",
+  "mobile______",
+]);
 
 export class VerticalMenuController {
   constructor(options) {
@@ -39,12 +61,16 @@ export class VerticalMenuController {
     this.searchQuery = "";
 
     // Mode-specific navigation state
-    this.flyoutPath = [];    // Array of folder nodes currently open as cascading submenus
-    this.drillStack = [];    // Array of folder nodes drilled into
+    this.flyoutPath = [];
+    this.drillStack = [];
     this.expandedIds = new Set();
+    this._restoredForSource = null;
     this._flyoutCloseTimer = null;
     this._animDrillDirection = null;
+    this._dragState = null;
+
     this.contextMenuEl = null;
+    this.dialogEl = null;
     this.toastEl = null;
     this.toastTimer = null;
 
@@ -68,13 +94,31 @@ export class VerticalMenuController {
     this.render();
   }
 
-  setData(items, sourceMeta) {
+  async setData(items, sourceMeta) {
+    const prevSource = this.sourceMeta?.source;
     this.rootItems = Array.isArray(items) ? items : [];
     this.sourceMeta = sourceMeta || this.sourceMeta;
 
-    // Reconcile open flyout/drill paths if folders still exist after a live update
-    this.flyoutPath = this._reconcileFolderPath(this.flyoutPath, this.rootItems);
-    this.drillStack = this._reconcileFolderPath(this.drillStack, this.rootItems);
+    const currentSource = this.sourceMeta?.source || "browser";
+
+    // Restore saved navigation path once per source when rememberLocation is enabled
+    if (
+      this.settings.rememberLocation &&
+      (this._restoredForSource !== currentSource || prevSource !== currentSource)
+    ) {
+      this._restoredForSource = currentSource;
+      const saved = await getSavedNavState(currentSource);
+      this.flyoutPath = this._resolveFolderIds(saved.flyoutIds, this.rootItems);
+      this.drillStack = this._resolveFolderIds(saved.drillIds, this.rootItems);
+    } else if (prevSource !== currentSource) {
+      this._restoredForSource = currentSource;
+      this.flyoutPath = [];
+      this.drillStack = [];
+    } else {
+      this.flyoutPath = this._reconcileFolderPath(this.flyoutPath, this.rootItems);
+      this.drillStack = this._reconcileFolderPath(this.drillStack, this.rootItems);
+    }
+
     this.render();
   }
 
@@ -83,23 +127,40 @@ export class VerticalMenuController {
     this.render();
   }
 
-  _reconcileFolderPath(path, rootList) {
-    const next = [];
+  _persistNavState() {
+    if (!this.settings.rememberLocation) return;
+    const sourceKey = this.sourceMeta?.source;
+    if (!sourceKey) return;
+    saveNavState(sourceKey, {
+      flyoutIds: this.flyoutPath.map((f) => f.id),
+      drillIds: this.drillStack.map((f) => f.id),
+    });
+  }
+
+  _resolveFolderIds(ids, rootList) {
+    const path = [];
     let currentList = rootList;
-    for (const folder of path) {
-      const match = (currentList || []).find((n) => n.type === "folder" && n.id === folder.id);
+    for (const id of ids || []) {
+      const match = (currentList || []).find((n) => n.type === "folder" && n.id === id);
       if (!match) break;
-      next.push(match);
+      path.push(match);
       currentList = match.children || [];
     }
-    return next;
+    return path;
+  }
+
+  _reconcileFolderPath(path, rootList) {
+    return this._resolveFolderIds(
+      (path || []).map((f) => f.id),
+      rootList
+    );
   }
 
   render() {
     clearTimeout(this._flyoutCloseTimer);
     this._flyoutCloseTimer = null;
     this._closeContextMenu();
-    this.stageEl.innerHTML = "";
+    this.stageEl.replaceChildren();
 
     if (this.searchQuery) {
       this._renderSearchResults();
@@ -132,11 +193,12 @@ export class VerticalMenuController {
     const wrapper = document.createElement("div");
     wrapper.className = "vm-flyout-wrapper";
 
-    // Level 0 (root) + each open folder in flyoutPath
+    const rootParentId = this._getRootContainerId();
     const levels = [
-      { folder: null, title: this.sourceMeta.title, items: this.rootItems },
+      { folder: null, parentId: rootParentId, title: this.sourceMeta.title, items: this.rootItems },
       ...this.flyoutPath.map((folder) => ({
         folder,
+        parentId: folder.id,
         title: folder.title,
         items: folder.children || [],
       })),
@@ -151,6 +213,14 @@ export class VerticalMenuController {
     if (wrapper.scrollWidth > wrapper.clientWidth) {
       wrapper.scrollLeft = wrapper.scrollWidth;
     }
+  }
+
+  _getRootContainerId() {
+    if (!this.sourceMeta.isBrowserSource) return "";
+    if (this.settings.defaultRoot && this.settings.defaultRoot !== "all") {
+      return this.settings.defaultRoot;
+    }
+    return "root________";
   }
 
   _buildFlyoutColumn(level, depth) {
@@ -177,8 +247,7 @@ export class VerticalMenuController {
         openAllBtn.appendChild(createSvgIcon("openAll", "vm-icon"));
         openAllBtn.addEventListener("click", (e) => {
           e.stopPropagation();
-          openAllInFolder(level.folder);
-          if (this.onAfterOpenBookmark) this.onAfterOpenBookmark();
+          this._confirmAndOpenAll(level.folder);
         });
         header.appendChild(openAllBtn);
       }
@@ -190,16 +259,18 @@ export class VerticalMenuController {
       col.appendChild(this._createEmptyState(depth === 0 ? "No bookmarks found" : "Empty folder"));
     } else {
       const activeChildFolderId = this.flyoutPath[depth]?.id || null;
-      for (const item of level.items) {
+      level.items.forEach((item, index) => {
         const el = this._createMenuItem(item, {
           depth,
+          parentId: level.parentId,
+          index,
           isOpenFolder: item.type === "folder" && item.id === activeChildFolderId,
           onFolderActivate: (folder) => {
             this._toggleFlyoutFolder(depth, folder);
           },
         });
         if (el) col.appendChild(el);
-      }
+      });
     }
 
     return col;
@@ -222,9 +293,11 @@ export class VerticalMenuController {
   }
 
   _prefersReducedMotion() {
-    return typeof window !== "undefined" &&
+    return (
+      typeof window !== "undefined" &&
       window.matchMedia &&
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    );
   }
 
   _flushClosingFlyoutColumns(wrapper) {
@@ -239,6 +312,7 @@ export class VerticalMenuController {
   _closeFlyoutFromDepth(depth) {
     const wrapper = this.stageEl.querySelector(".vm-flyout-wrapper");
     this.flyoutPath = this.flyoutPath.slice(0, depth);
+    this._persistNavState();
 
     if (!wrapper) {
       this.render();
@@ -284,6 +358,7 @@ export class VerticalMenuController {
 
     const wrapper = this.stageEl.querySelector(".vm-flyout-wrapper");
     this.flyoutPath = [...this.flyoutPath.slice(0, depth), folder];
+    this._persistNavState();
 
     if (!wrapper) {
       this.render();
@@ -292,11 +367,9 @@ export class VerticalMenuController {
 
     this._flushClosingFlyoutColumns(wrapper);
 
-    // Keep parent columns untouched in DOM so scrollTop & layout stay completely stable
     const parentCol = wrapper.querySelector(`.vm-flyout-column[data-depth="${depth}"]`);
     this._syncFlyoutColumnActiveState(parentCol, folder.id);
 
-    // Remove any previously open deeper columns before appending the newly opened one
     Array.from(wrapper.querySelectorAll(".vm-flyout-column")).forEach((col) => {
       if (Number(col.dataset.depth) > depth) {
         col.remove();
@@ -304,12 +377,11 @@ export class VerticalMenuController {
     });
 
     const newCol = this._buildFlyoutColumn(
-      { folder, title: folder.title, items: folder.children || [] },
+      { folder, parentId: folder.id, title: folder.title, items: folder.children || [] },
       depth + 1
     );
     newCol.classList.add("vm-anim-flyout-in");
 
-    // Resize popup cleanly once, then glide the new submenu column in smoothly
     this._notifyResize(1 + this.flyoutPath.length);
     wrapper.appendChild(newCol);
 
@@ -332,6 +404,7 @@ export class VerticalMenuController {
 
     const currentFolder = this.drillStack[this.drillStack.length - 1] || null;
     const currentItems = currentFolder ? currentFolder.children || [] : this.rootItems;
+    const currentParentId = currentFolder ? currentFolder.id : this._getRootContainerId();
 
     if (currentFolder) {
       const nav = document.createElement("div");
@@ -355,8 +428,7 @@ export class VerticalMenuController {
         openAll.appendChild(createSvgIcon("openAll", "vm-icon"));
         openAll.addEventListener("click", (e) => {
           e.stopPropagation();
-          openAllInFolder(currentFolder);
-          if (this.onAfterOpenBookmark) this.onAfterOpenBookmark();
+          this._confirmAndOpenAll(currentFolder);
         });
         backBtn.appendChild(openAll);
       }
@@ -364,11 +436,11 @@ export class VerticalMenuController {
       backBtn.addEventListener("click", () => {
         this.drillStack.pop();
         this._animDrillDirection = "back";
+        this._persistNavState();
         this.render();
       });
       nav.appendChild(backBtn);
 
-      // Breadcrumb trail
       if (this.drillStack.length > 1) {
         const crumbs = document.createElement("div");
         crumbs.className = "vm-breadcrumbs";
@@ -380,6 +452,7 @@ export class VerticalMenuController {
         rootCrumb.addEventListener("click", () => {
           this.drillStack = [];
           this._animDrillDirection = "back";
+          this._persistNavState();
           this.render();
         });
         crumbs.appendChild(rootCrumb);
@@ -398,6 +471,7 @@ export class VerticalMenuController {
             if (idx + 1 < this.drillStack.length) {
               this.drillStack = this.drillStack.slice(0, idx + 1);
               this._animDrillDirection = "back";
+              this._persistNavState();
               this.render();
             }
           });
@@ -423,17 +497,20 @@ export class VerticalMenuController {
     if (!currentItems || currentItems.length === 0) {
       col.appendChild(this._createEmptyState(currentFolder ? "This folder is empty" : "No bookmarks found"));
     } else {
-      for (const item of currentItems) {
+      currentItems.forEach((item, index) => {
         const el = this._createMenuItem(item, {
           depth: 0,
+          parentId: currentParentId,
+          index,
           onFolderActivate: (folder) => {
             this.drillStack.push(folder);
             this._animDrillDirection = "forward";
+            this._persistNavState();
             this.render();
           },
         });
         if (el) col.appendChild(el);
-      }
+      });
     }
 
     container.appendChild(col);
@@ -451,19 +528,19 @@ export class VerticalMenuController {
     if (!this.rootItems || this.rootItems.length === 0) {
       col.appendChild(this._createEmptyState("No bookmarks found"));
     } else {
-      this._appendTreeNodes(col, this.rootItems);
+      this._appendTreeNodes(col, this.rootItems, this._getRootContainerId());
     }
 
     this.stageEl.appendChild(col);
   }
 
-  _appendTreeNodes(parentEl, nodes) {
-    for (const item of nodes) {
+  _appendTreeNodes(parentEl, nodes, parentId) {
+    nodes.forEach((item, index) => {
       if (item.type === "separator") {
         const hr = document.createElement("hr");
         hr.className = "vm-separator";
         parentEl.appendChild(hr);
-        continue;
+        return;
       }
 
       if (item.type === "folder") {
@@ -486,7 +563,7 @@ export class VerticalMenuController {
             empty.textContent = "(Empty)";
             childWrap.appendChild(empty);
           } else {
-            this._appendTreeNodes(childWrap, item.children);
+            this._appendTreeNodes(childWrap, item.children, item.id);
           }
         };
 
@@ -498,6 +575,8 @@ export class VerticalMenuController {
         collapseWrap.appendChild(collapseInner);
 
         const btn = this._createMenuItem(item, {
+          parentId,
+          index,
           isTreeFolder: true,
           isExpanded,
           onFolderActivate: async (folder) => {
@@ -509,14 +588,12 @@ export class VerticalMenuController {
               this.expandedIds.delete(folder.id);
             }
 
-            // Animate smoothly in-place without destroying scroll position
             btn.setAttribute("aria-expanded", String(nowOpen));
             btn.classList.toggle("is-tree-expanded", nowOpen);
             const oldIcon = btn.querySelector(".vm-icon-folder");
             if (oldIcon) {
               oldIcon.replaceWith(createSvgIcon(nowOpen ? "folderOpen" : "folder", "vm-icon vm-icon-folder"));
             }
-            // Force layout before adding is-open so newly populated children animate smoothly from 0fr -> 1fr
             if (nowOpen) {
               void collapseWrap.offsetHeight;
             }
@@ -527,12 +604,12 @@ export class VerticalMenuController {
 
         parentEl.appendChild(btn);
         parentEl.appendChild(collapseWrap);
-        continue;
+        return;
       }
 
-      const el = this._createMenuItem(item, {});
+      const el = this._createMenuItem(item, { parentId, index });
       if (el) parentEl.appendChild(el);
-    }
+    });
   }
 
   /* ==========================
@@ -570,7 +647,7 @@ export class VerticalMenuController {
         const { item, trail } = matches[i];
         const { host } = extractDomainInfo(item.url);
         const pathLabel = trail.length > 0 ? `${trail.join(" › ")} · ${host}` : host;
-        const el = this._createMenuItem(item, { metaText: pathLabel });
+        const el = this._createMenuItem(item, { metaText: pathLabel, disableDrag: true });
         if (el) col.appendChild(el);
       }
     }
@@ -579,7 +656,7 @@ export class VerticalMenuController {
   }
 
   /* ==========================
-   * ITEM BUILDER
+   * ITEM BUILDER + DRAG & DROP
    * ========================== */
   _createMenuItem(item, opts = {}) {
     if (item.type === "separator") {
@@ -641,6 +718,10 @@ export class VerticalMenuController {
         this._openContextMenu(e.clientX, e.clientY, item, btn);
       });
 
+      if (!opts.disableDrag) {
+        this._attachDragDrop(btn, item, opts);
+      }
+
       return btn;
     }
 
@@ -684,7 +765,124 @@ export class VerticalMenuController {
       this._openContextMenu(e.clientX, e.clientY, item, btn);
     });
 
+    if (!opts.disableDrag) {
+      this._attachDragDrop(btn, item, opts);
+    }
+
     return btn;
+  }
+
+  _attachDragDrop(btn, item, opts) {
+    const isProtected = this._isProtectedRootId(item.id);
+    const parentId = item.parentId ?? opts.parentId ?? "";
+    const index = typeof opts.index === "number" ? opts.index : 0;
+
+    if (!isProtected) {
+      btn.draggable = true;
+      btn.addEventListener("dragstart", (e) => {
+        if (btn.dataset.renaming === "true") {
+          e.preventDefault();
+          return;
+        }
+        this._dragState = { item, parentId, index };
+        btn.classList.add("is-dragging");
+        e.dataTransfer.effectAllowed = "move";
+        e.dataTransfer.setData("text/plain", item.id || "");
+      });
+
+      btn.addEventListener("dragend", () => {
+        btn.classList.remove("is-dragging");
+        this._clearDropIndicators();
+        this._dragState = null;
+      });
+    }
+
+    btn.addEventListener("dragover", (e) => {
+      if (!this._dragState || this._dragState.item.id === item.id) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "move";
+
+      const zone = this._computeDropZone(e, btn, item);
+      this._clearDropIndicators(btn);
+      btn.classList.toggle("is-drop-before", zone === "before");
+      btn.classList.toggle("is-drop-after", zone === "after");
+      btn.classList.toggle("is-drop-into", zone === "into");
+    });
+
+    btn.addEventListener("dragleave", () => {
+      btn.classList.remove("is-drop-before", "is-drop-after", "is-drop-into");
+    });
+
+    btn.addEventListener("drop", async (e) => {
+      if (!this._dragState || this._dragState.item.id === item.id) return;
+      e.preventDefault();
+      e.stopPropagation();
+
+      const dragged = this._dragState;
+      const zone = this._computeDropZone(e, btn, item);
+      this._clearDropIndicators();
+      this._dragState = null;
+
+      await this._executeMove(dragged.item, item, parentId, index, zone);
+    });
+  }
+
+  _computeDropZone(e, btn, targetItem) {
+    const rect = btn.getBoundingClientRect();
+    const ratio = (e.clientY - rect.top) / Math.max(1, rect.height);
+    if (targetItem.type === "folder") {
+      if (this._isProtectedRootId(targetItem.id)) return "into";
+      if (ratio < 0.25) return "before";
+      if (ratio > 0.75) return "after";
+      return "into";
+    }
+    return ratio < 0.5 ? "before" : "after";
+  }
+
+  _clearDropIndicators(exceptBtn = null) {
+    this.stageEl
+      .querySelectorAll(".is-drop-before, .is-drop-after, .is-drop-into")
+      .forEach((el) => {
+        if (el !== exceptBtn) {
+          el.classList.remove("is-drop-before", "is-drop-after", "is-drop-into");
+        }
+      });
+  }
+
+  async _executeMove(draggedItem, targetItem, targetParentId, targetIndex, zone) {
+    const destParentId = zone === "into" ? targetItem.id : targetParentId;
+    const destIndex = zone === "into" ? null : zone === "before" ? targetIndex : targetIndex + 1;
+
+    // Cannot drop into root________ container directly in Firefox
+    if (this.sourceMeta.isBrowserSource && destParentId === "root________") {
+      this.showToast("Drop inside a bookmark folder");
+      return;
+    }
+
+    try {
+      // If reordering while sorted alphabetically, switch to manual order so the drop is visible
+      if (zone !== "into" && this.settings.sortOrder && this.settings.sortOrder !== "manual") {
+        this.settings = await saveSettings({ sortOrder: "manual" });
+      }
+
+      if (this.sourceMeta.isBrowserSource) {
+        await moveBrowserNode(draggedItem.id, {
+          parentId: destParentId,
+          index: typeof destIndex === "number" ? destIndex : undefined,
+        });
+      } else if (this.sourceMeta.collectionId) {
+        await moveItemInLocalCollection(
+          this.sourceMeta.collectionId,
+          draggedItem.id,
+          destParentId,
+          destIndex
+        );
+      }
+      this.showToast(zone === "into" ? `Moved into ${targetItem.title}` : "Reordered");
+      if (this.onDataMutated) this.onDataMutated();
+    } catch (err) {
+      this.showToast(err?.message || "Could not move item");
+    }
   }
 
   async _handleOpenBookmark(url, eventLike = {}) {
@@ -692,10 +890,36 @@ export class VerticalMenuController {
     const background = Boolean(eventLike.ctrlKey || eventLike.metaKey);
     const newTab = Boolean(this.settings.openInNewTab) && !newWindow && !background;
 
-    await openBookmarkUrl(url, { newTab, background, newWindow });
-    if (this.onAfterOpenBookmark && !background) {
-      this.onAfterOpenBookmark();
+    try {
+      await openBookmarkUrl(url, { newTab, background, newWindow });
+      if (this.onAfterOpenBookmark && !background) {
+        this.onAfterOpenBookmark();
+      }
+    } catch (err) {
+      this.showToast(err?.message || "Blocked unsafe URL");
     }
+  }
+
+  _confirmAndOpenAll(folderNode) {
+    const directBookmarks = (folderNode.children || []).filter((c) => c.type === "bookmark" && c.url);
+    if (directBookmarks.length === 0) return;
+
+    const run = async () => {
+      await openAllInFolder(folderNode);
+      if (this.onAfterOpenBookmark) this.onAfterOpenBookmark();
+    };
+
+    if (directBookmarks.length <= BULK_OPEN_WARN_THRESHOLD) {
+      run();
+      return;
+    }
+
+    this._openInlineConfirm({
+      title: "Open Many Tabs?",
+      message: `Open all ${directBookmarks.length} bookmarks in "${folderNode.title}" in new tabs?`,
+      confirmLabel: `Open ${directBookmarks.length} Tabs`,
+      onConfirm: run,
+    });
   }
 
   _createEmptyState(message) {
@@ -709,16 +933,283 @@ export class VerticalMenuController {
   }
 
   /* ==========================
+   * INLINE DIALOGS (NO window.prompt / window.confirm)
+   * ========================== */
+  _closeInlineDialog() {
+    if (this.dialogEl) {
+      this.dialogEl.remove();
+      this.dialogEl = null;
+    }
+  }
+
+  _openInlineDialogShell(titleText) {
+    this._closeInlineDialog();
+    const overlay = document.createElement("div");
+    overlay.className = "vm-inline-dialog";
+    overlay.addEventListener("click", (e) => {
+      if (e.target === overlay) this._closeInlineDialog();
+    });
+
+    const card = document.createElement("div");
+    card.className = "vm-inline-dialog-card";
+    card.setAttribute("role", "dialog");
+    card.setAttribute("aria-modal", "true");
+
+    const title = document.createElement("div");
+    title.className = "vm-inline-dialog-title";
+    title.textContent = titleText;
+    card.appendChild(title);
+
+    overlay.appendChild(card);
+    document.body.appendChild(overlay);
+    this.dialogEl = overlay;
+    return card;
+  }
+
+  _openInlineConfirm({ title, message, confirmLabel = "Confirm", danger = false, onConfirm }) {
+    const card = this._openInlineDialogShell(title);
+
+    const msg = document.createElement("div");
+    msg.className = "vm-inline-dialog-msg";
+    msg.textContent = message;
+
+    const actions = document.createElement("div");
+    actions.className = "vm-drawer-actions";
+
+    const cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.className = "vm-btn-sm";
+    cancelBtn.textContent = "Cancel";
+    cancelBtn.addEventListener("click", () => this._closeInlineDialog());
+
+    const okBtn = document.createElement("button");
+    okBtn.type = "button";
+    okBtn.className = "vm-btn-sm " + (danger ? "vm-btn-danger" : "vm-btn-primary");
+    okBtn.textContent = confirmLabel;
+    okBtn.addEventListener("click", async () => {
+      this._closeInlineDialog();
+      await onConfirm();
+    });
+
+    actions.append(cancelBtn, okBtn);
+    card.append(msg, actions);
+    okBtn.focus();
+  }
+
+  _openInlineNewSubfolderDialog(parentFolder) {
+    const card = this._openInlineDialogShell(`New Subfolder in "${parentFolder.title}"`);
+
+    const field = document.createElement("div");
+    field.className = "vm-drawer-field";
+    const label = document.createElement("label");
+    label.textContent = "Folder Name";
+    const input = document.createElement("input");
+    input.type = "text";
+    input.className = "vm-drawer-input";
+    input.placeholder = "New Folder";
+    field.append(label, input);
+
+    const actions = document.createElement("div");
+    actions.className = "vm-drawer-actions";
+
+    const cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.className = "vm-btn-sm";
+    cancelBtn.textContent = "Cancel";
+    cancelBtn.addEventListener("click", () => this._closeInlineDialog());
+
+    const save = async () => {
+      const name = input.value.trim();
+      if (!name) {
+        input.focus();
+        return;
+      }
+      try {
+        if (this.sourceMeta.isBrowserSource) {
+          await createBrowserSubfolder(parentFolder.id, name);
+        } else if (this.sourceMeta.collectionId) {
+          await createSubfolderInLocalCollection(this.sourceMeta.collectionId, parentFolder.id, name);
+        }
+        this._closeInlineDialog();
+        this.showToast("Folder created");
+        if (this.onDataMutated) this.onDataMutated();
+      } catch (err) {
+        this.showToast(err?.message || "Could not create folder");
+      }
+    };
+
+    const okBtn = document.createElement("button");
+    okBtn.type = "button";
+    okBtn.className = "vm-btn-sm vm-btn-primary";
+    okBtn.textContent = "Create Folder";
+    okBtn.addEventListener("click", save);
+
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        save();
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        this._closeInlineDialog();
+      }
+    });
+
+    actions.append(cancelBtn, okBtn);
+    card.append(field, actions);
+    input.focus();
+  }
+
+  _openInlineEditBookmarkDialog(item) {
+    const card = this._openInlineDialogShell("Edit Bookmark");
+
+    const titleField = document.createElement("div");
+    titleField.className = "vm-drawer-field";
+    const titleLabel = document.createElement("label");
+    titleLabel.textContent = "Title";
+    const titleInput = document.createElement("input");
+    titleInput.type = "text";
+    titleInput.className = "vm-drawer-input";
+    titleInput.value = item.title || "";
+    titleField.append(titleLabel, titleInput);
+
+    const urlField = document.createElement("div");
+    urlField.className = "vm-drawer-field";
+    const urlLabel = document.createElement("label");
+    urlLabel.textContent = "URL";
+    const urlInput = document.createElement("input");
+    urlInput.type = "url";
+    urlInput.className = "vm-drawer-input";
+    urlInput.value = item.url || "";
+    urlField.append(urlLabel, urlInput);
+
+    const actions = document.createElement("div");
+    actions.className = "vm-drawer-actions";
+
+    const cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.className = "vm-btn-sm";
+    cancelBtn.textContent = "Cancel";
+    cancelBtn.addEventListener("click", () => this._closeInlineDialog());
+
+    const save = async () => {
+      const nextTitle = titleInput.value.trim();
+      const nextUrl = urlInput.value.trim();
+      if (!nextUrl) {
+        urlInput.focus();
+        return;
+      }
+      try {
+        if (this.sourceMeta.isBrowserSource) {
+          await updateBrowserBookmark(item.id, { title: nextTitle || nextUrl, url: nextUrl });
+        } else if (this.sourceMeta.collectionId) {
+          await updateItemInLocalCollection(this.sourceMeta.collectionId, item.id, {
+            title: nextTitle || nextUrl,
+            url: nextUrl,
+          });
+        }
+        this._closeInlineDialog();
+        this.showToast("Bookmark updated");
+        if (this.onDataMutated) this.onDataMutated();
+      } catch (err) {
+        this.showToast(err?.message || "Could not update bookmark");
+      }
+    };
+
+    const okBtn = document.createElement("button");
+    okBtn.type = "button";
+    okBtn.className = "vm-btn-sm vm-btn-primary";
+    okBtn.textContent = "Save";
+    okBtn.addEventListener("click", save);
+
+    for (const input of [titleInput, urlInput]) {
+      input.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          save();
+        } else if (e.key === "Escape") {
+          e.preventDefault();
+          this._closeInlineDialog();
+        }
+      });
+    }
+
+    actions.append(cancelBtn, okBtn);
+    card.append(titleField, urlField, actions);
+    titleInput.focus();
+    titleInput.select();
+  }
+
+  async _openInlineMoveDialog(item) {
+    let folders = [];
+    if (this.sourceMeta.isBrowserSource) {
+      folders = await listBrowserFolders();
+    } else if (this.sourceMeta.collectionId) {
+      const cols = await getLocalCollections();
+      const col = cols.find((c) => c.id === this.sourceMeta.collectionId);
+      folders = listCollectionFolders(col);
+    }
+
+    // Exclude moving a folder into itself
+    folders = folders.filter((f) => f.id !== item.id);
+    if (folders.length === 0) {
+      this.showToast("No target folders available");
+      return;
+    }
+
+    const card = this._openInlineDialogShell(`Move "${item.title}"`);
+
+    const field = document.createElement("div");
+    field.className = "vm-drawer-field";
+    const label = document.createElement("label");
+    label.textContent = "Destination Folder";
+    const select = document.createElement("select");
+    select.className = "vm-drawer-select";
+    for (const f of folders) {
+      const opt = document.createElement("option");
+      opt.value = f.id;
+      opt.textContent = f.label;
+      select.appendChild(opt);
+    }
+    field.append(label, select);
+
+    const actions = document.createElement("div");
+    actions.className = "vm-drawer-actions";
+
+    const cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.className = "vm-btn-sm";
+    cancelBtn.textContent = "Cancel";
+    cancelBtn.addEventListener("click", () => this._closeInlineDialog());
+
+    const okBtn = document.createElement("button");
+    okBtn.type = "button";
+    okBtn.className = "vm-btn-sm vm-btn-primary";
+    okBtn.textContent = "Move";
+    okBtn.addEventListener("click", async () => {
+      try {
+        if (this.sourceMeta.isBrowserSource) {
+          await moveBrowserNode(item.id, { parentId: select.value });
+        } else if (this.sourceMeta.collectionId) {
+          await moveItemInLocalCollection(this.sourceMeta.collectionId, item.id, select.value, null);
+        }
+        this._closeInlineDialog();
+        this.showToast("Moved");
+        if (this.onDataMutated) this.onDataMutated();
+      } catch (err) {
+        this.showToast(err?.message || "Could not move item");
+      }
+    });
+
+    actions.append(cancelBtn, okBtn);
+    card.append(field, actions);
+    select.focus();
+  }
+
+  /* ==========================
    * CONTEXT MENU & INLINE RENAME
    * ========================== */
   _isProtectedRootId(id) {
-    return new Set([
-      "root________",
-      "menu________",
-      "toolbar_____",
-      "unfiled_____",
-      "mobile______",
-    ]).has(id);
+    return PROTECTED_ROOT_IDS.has(id);
   }
 
   _findNodeById(list, id) {
@@ -801,6 +1292,52 @@ export class VerticalMenuController {
     });
   }
 
+  _confirmAndDelete(item) {
+    const performDelete = async () => {
+      try {
+        if (this.sourceMeta.isBrowserSource) {
+          await deleteBrowserNode(item);
+          this.showToast("Deleted");
+        } else if (this.sourceMeta.collectionId) {
+          const collectionId = this.sourceMeta.collectionId;
+          const snapshot = await deleteItemFromLocalCollection(collectionId, item.id);
+          if (snapshot) {
+            this.showToast("Deleted", {
+              actionLabel: "Undo",
+              duration: 5000,
+              onAction: async () => {
+                await restoreItemToLocalCollection(collectionId, snapshot);
+                this.showToast("Restored");
+                if (this.onDataMutated) this.onDataMutated();
+              },
+            });
+          } else {
+            this.showToast("Deleted");
+          }
+        }
+        if (this.onDataMutated) this.onDataMutated();
+      } catch (err) {
+        this.showToast(err?.message || "Could not delete item");
+      }
+    };
+
+    // Always confirm before deleting a non-empty folder
+    if (item.type === "folder" && Array.isArray(item.children) && item.children.length > 0) {
+      const stats = countTreeStats(item.children);
+      const total = stats.bookmarks + stats.folders;
+      this._openInlineConfirm({
+        title: "Delete Folder?",
+        message: `Delete "${item.title}" and all ${total} item${total === 1 ? "" : "s"} inside it?`,
+        confirmLabel: "Delete Folder",
+        danger: true,
+        onConfirm: performDelete,
+      });
+      return;
+    }
+
+    performDelete();
+  }
+
   _openContextMenu(x, y, item, itemBtn = null) {
     this._closeContextMenu();
 
@@ -814,7 +1351,7 @@ export class VerticalMenuController {
       actions.push(
         {
           label: "Open in Current Tab",
-          onClick: () => openBookmarkUrl(item.url, { newTab: false }),
+          onClick: () => this._handleOpenBookmark(item.url, {}),
         },
         {
           label: "Open in New Tab",
@@ -842,85 +1379,66 @@ export class VerticalMenuController {
       if (directBookmarks.length > 0) {
         actions.push({
           label: `Open All (${directBookmarks.length}) in Tabs`,
-          onClick: () => openAllInFolder(item),
+          onClick: () => this._confirmAndOpenAll(item),
         });
       }
-      if (this.sourceMeta.isBrowserSource && item.id) {
+      if (item.id) {
         actions.push(
           {
             label: "Bookmark Current Tab Here",
             onClick: async () => {
-              await bookmarkCurrentTab(item.id);
-              this.showToast("Page bookmarked");
-              if (this.onDataMutated) this.onDataMutated();
+              try {
+                if (this.sourceMeta.isBrowserSource) {
+                  await bookmarkCurrentTab(item.id);
+                  this.showToast("Page bookmarked");
+                } else if (this.sourceMeta.collectionId) {
+                  const tab = await getActiveTabInfo();
+                  if (!tab) {
+                    this.showToast("No active page to bookmark");
+                    return;
+                  }
+                  await addBookmarkToLocalCollection(this.sourceMeta.collectionId, {
+                    title: tab.title,
+                    url: tab.url,
+                    folderId: item.id,
+                  });
+                  this.showToast("Bookmarked to VertiMark");
+                }
+                if (this.onDataMutated) this.onDataMutated();
+              } catch (err) {
+                this.showToast(err?.message || "Could not bookmark page");
+              }
             },
           },
           {
             label: "New Subfolder...",
-            onClick: async () => {
-              const name = window.prompt("New folder name:", "New Folder");
-              if (name && name.trim()) {
-                await createBrowserSubfolder(item.id, name.trim());
-                this.showToast("Folder created");
-                if (this.onDataMutated) this.onDataMutated();
-              }
-            },
-          }
-        );
-      } else if (!this.sourceMeta.isBrowserSource && this.sourceMeta.collectionId && item.id) {
-        actions.push(
-          {
-            label: "Bookmark Current Tab Here",
-            onClick: async () => {
-              const tab = await getActiveTabInfo();
-              if (!tab) {
-                this.showToast("No active page to bookmark");
-                return;
-              }
-              await addBookmarkToLocalCollection(this.sourceMeta.collectionId, {
-                title: tab.title,
-                url: tab.url,
-                folderId: item.id,
-              });
-              this.showToast("Bookmarked to VertiMark");
-              if (this.onDataMutated) this.onDataMutated();
-            },
-          },
-          {
-            label: "New Subfolder...",
-            onClick: async () => {
-              const name = window.prompt("New folder name:", "New Folder");
-              if (name && name.trim()) {
-                await createSubfolderInLocalCollection(this.sourceMeta.collectionId, item.id, name.trim());
-                this.showToast("Folder created");
-                if (this.onDataMutated) this.onDataMutated();
-              }
-            },
+            onClick: () => this._openInlineNewSubfolderDialog(item),
           }
         );
       }
     }
 
-    // Rename & Delete actions (prevent modifying Firefox built-in root containers)
     if (!this._isProtectedRootId(item.id)) {
       if (actions.length > 0) actions.push({ separator: true });
+      actions.push({
+        label: item.type === "folder" ? "Rename Folder" : "Rename Bookmark",
+        onClick: () => this._startInlineRename(item, itemBtn),
+      });
+      if (item.type === "bookmark") {
+        actions.push({
+          label: "Edit Bookmark...",
+          onClick: () => this._openInlineEditBookmarkDialog(item),
+        });
+      }
       actions.push(
         {
-          label: item.type === "folder" ? "Rename Folder" : "Rename Bookmark",
-          onClick: () => this._startInlineRename(item, itemBtn),
+          label: "Move to Folder...",
+          onClick: () => this._openInlineMoveDialog(item),
         },
         {
           label: item.type === "folder" ? "Delete Folder" : "Delete Bookmark",
           danger: true,
-          onClick: async () => {
-            if (this.sourceMeta.isBrowserSource) {
-              await deleteBrowserNode(item);
-            } else if (this.sourceMeta.collectionId) {
-              await deleteItemFromLocalCollection(this.sourceMeta.collectionId, item.id);
-            }
-            this.showToast("Deleted");
-            if (this.onDataMutated) this.onDataMutated();
-          },
+          onClick: () => this._confirmAndDelete(item),
         }
       );
     }
@@ -947,7 +1465,6 @@ export class VerticalMenuController {
     document.body.appendChild(menu);
     this.contextMenuEl = menu;
 
-    // Keep context menu inside viewport bounds
     const rect = menu.getBoundingClientRect();
     const left = Math.min(x, Math.max(4, window.innerWidth - rect.width - 6));
     const top = Math.min(y, Math.max(4, window.innerHeight - rect.height - 6));
@@ -962,18 +1479,39 @@ export class VerticalMenuController {
     }
   }
 
-  showToast(message) {
+  showToast(message, { actionLabel = null, onAction = null, duration = 2000 } = {}) {
     if (!this.toastEl) {
       this.toastEl = document.createElement("div");
       this.toastEl.className = "vm-toast";
       document.body.appendChild(this.toastEl);
     }
-    this.toastEl.textContent = message;
+    this.toastEl.replaceChildren();
+    const text = document.createElement("span");
+    text.textContent = message;
+    this.toastEl.appendChild(text);
+
+    if (actionLabel && typeof onAction === "function") {
+      this.toastEl.classList.add("has-action");
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "vm-toast-action";
+      btn.textContent = actionLabel;
+      btn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        clearTimeout(this.toastTimer);
+        this.toastEl?.classList.remove("is-visible", "has-action");
+        await onAction();
+      });
+      this.toastEl.appendChild(btn);
+    } else {
+      this.toastEl.classList.remove("has-action");
+    }
+
     this.toastEl.classList.add("is-visible");
     clearTimeout(this.toastTimer);
     this.toastTimer = setTimeout(() => {
-      this.toastEl?.classList.remove("is-visible");
-    }, 1800);
+      this.toastEl?.classList.remove("is-visible", "has-action");
+    }, duration);
   }
 
   /* ==========================
@@ -985,6 +1523,14 @@ export class VerticalMenuController {
   }
 
   _handleKeyDown(e) {
+    if (this.dialogEl) {
+      if (e.key === "Escape") {
+        this._closeInlineDialog();
+        e.preventDefault();
+      }
+      return;
+    }
+
     const activeTag = document.activeElement?.tagName?.toUpperCase();
     const inInput = activeTag === "INPUT" || activeTag === "SELECT" || activeTag === "TEXTAREA";
 
@@ -1002,6 +1548,7 @@ export class VerticalMenuController {
       if (this.mode === "drilldown" && this.drillStack.length > 0) {
         this.drillStack.pop();
         this._animDrillDirection = "back";
+        this._persistNavState();
         this.render();
         e.preventDefault();
         return;
@@ -1079,6 +1626,7 @@ export class VerticalMenuController {
       } else if (this.mode === "drilldown" && this.drillStack.length > 0) {
         this.drillStack.pop();
         this._animDrillDirection = "back";
+        this._persistNavState();
         this.render();
         requestAnimationFrame(() => {
           const first = this.stageEl.querySelector(".vm-item");

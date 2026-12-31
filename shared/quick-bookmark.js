@@ -1,12 +1,14 @@
 /**
  * Shared UI controllers for:
- *  1. One-click Light/Dark Theme toggle button inside popup & sidebar
+ *  1. One-click Light / Dark / Black & White Theme toggle button inside popup & sidebar
  *  2. Unified inline drawer supporting:
  *     - "Add to Bookmarks" (current tab, with "Add to VertiMark only" checkbox)
  *     - "+" Add Website or Folder (manual website or new folder, with "Add to VertiMark only" checkbox)
+ *     - Strict URL validation + live duplicate-URL warning
  */
 
 import { createSvgIcon } from "./icons.js";
+import { sanitizeBookmarkUrl } from "./url-safety.js";
 import {
   resolveEffectiveTheme,
   toggleLightDarkTheme,
@@ -20,6 +22,8 @@ import {
   addBookmarkToBrowser,
   addFolderToBrowser,
   isUrlBookmarkedAnywhere,
+  isUrlInCollection,
+  isUrlInBrowserBookmarks,
   saveSettings,
   DEFAULT_LOCAL_COLLECTION_ID,
 } from "./bookmarks-service.js";
@@ -30,7 +34,7 @@ import {
  */
 export function renderThemeToggleButton(btn, settings) {
   const effective = resolveEffectiveTheme(settings?.theme || "system");
-  btn.innerHTML = "";
+  btn.replaceChildren();
   if (effective === "light") {
     btn.appendChild(createSvgIcon("moon", "vm-icon"));
     btn.title = "Theme: Light (click for Dark)";
@@ -59,7 +63,7 @@ export function bindThemeToggle(btn, getCurrentSettings, onUpdated) {
 
 /**
  * Unified controller for:
- *  - bookmarkBtn ("Add to Bookmarks" — current page)
+ *  - triggerBtn ("Add to Bookmarks" — current page)
  *  - addBtn ("+" — add a new website or folder)
  */
 export class QuickBookmarkController {
@@ -88,8 +92,7 @@ export class QuickBookmarkController {
     });
 
     if (this.addBtn) {
-      this.addBtn.innerHTML = "";
-      this.addBtn.appendChild(createSvgIcon("plus", "vm-icon"));
+      this.addBtn.replaceChildren(createSvgIcon("plus", "vm-icon"));
       this.addBtn.addEventListener("click", () => {
         if (this.isOpen && this.drawerMode === "create") {
           this.close();
@@ -101,10 +104,9 @@ export class QuickBookmarkController {
   }
 
   _buildDrawerDom() {
-    this.drawerEl.innerHTML = "";
+    this.drawerEl.replaceChildren();
     this.drawerEl.hidden = true;
 
-    // Header
     const header = document.createElement("div");
     header.className = "vm-drawer-header";
 
@@ -156,7 +158,10 @@ export class QuickBookmarkController {
     this.urlInput.type = "url";
     this.urlInput.className = "vm-drawer-input";
     this.urlInput.placeholder = "https://example.com";
-    this.urlField.append(urlLabel, this.urlInput);
+    this.dupWarnEl = document.createElement("div");
+    this.dupWarnEl.className = "vm-drawer-warn";
+    this.dupWarnEl.hidden = true;
+    this.urlField.append(urlLabel, this.urlInput, this.dupWarnEl);
 
     // "Add to VertiMark only" checkbox
     const chkLabel = document.createElement("label");
@@ -219,7 +224,11 @@ export class QuickBookmarkController {
     actions.append(cancelBtn, this.saveBtn);
 
     this.vertiMarkOnlyChk.addEventListener("change", () => this._syncDestinationUi());
-    this.colSelect.addEventListener("change", () => this._populateFolders());
+    this.colSelect.addEventListener("change", () => {
+      this._populateFolders();
+      this._checkDuplicateUrl();
+    });
+    this.urlInput.addEventListener("input", () => this._checkDuplicateUrl());
 
     for (const input of [this.titleInput, this.urlInput, this.newFolderInput]) {
       input.addEventListener("keydown", (e) => {
@@ -248,12 +257,36 @@ export class QuickBookmarkController {
   async updateIndicator() {
     const tab = await getActiveTabInfo();
     const saved = tab ? await isUrlBookmarkedAnywhere(tab.url) : false;
-    this.triggerBtn.innerHTML = "";
-    this.triggerBtn.appendChild(createSvgIcon(saved ? "bookmarkSaved" : "bookmarkAdd", "vm-icon"));
+    this.triggerBtn.replaceChildren(createSvgIcon(saved ? "bookmarkSaved" : "bookmarkAdd", "vm-icon"));
     this.triggerBtn.classList.toggle("is-bookmarked", saved);
     this.triggerBtn.title = saved
       ? "Bookmarked — click to add to Bookmarks or VertiMark"
       : "Add to Bookmarks";
+  }
+
+  async _checkDuplicateUrl() {
+    const isFolder = this.drawerMode === "create" && this.createKind === "folder";
+    if (isFolder) {
+      this.dupWarnEl.hidden = true;
+      return;
+    }
+    const safeUrl = sanitizeBookmarkUrl(this.urlInput.value, { allowAbout: true, autoPrefixHttps: true });
+    if (!safeUrl) {
+      this.dupWarnEl.hidden = true;
+      return;
+    }
+    const isDup = this.vertiMarkOnlyChk.checked
+      ? await isUrlInCollection(this.colSelect.value, safeUrl)
+      : await isUrlInBrowserBookmarks(safeUrl);
+
+    if (isDup) {
+      this.dupWarnEl.textContent = this.vertiMarkOnlyChk.checked
+        ? "Note: This URL is already saved in this VertiMark collection."
+        : "Note: This URL is already in your Firefox Bookmarks.";
+      this.dupWarnEl.hidden = false;
+    } else {
+      this.dupWarnEl.hidden = true;
+    }
   }
 
   _setCreateKind(kind) {
@@ -268,6 +301,7 @@ export class QuickBookmarkController {
     this.newFolderField.hidden = isFolder;
     this.folderLabel.textContent = isFolder ? "Parent Folder" : "Folder";
     this._updateSaveLabel();
+    this._checkDuplicateUrl();
   }
 
   _updateSaveLabel() {
@@ -285,21 +319,19 @@ export class QuickBookmarkController {
     this.drawerMode = mode;
     this.createKind = "website";
     this.newFolderInput.value = "";
+    this.dupWarnEl.hidden = true;
 
     const settings = this.getSettings();
     const activeSource = settings?.activeSource || "browser";
     const viewingLocal = activeSource.startsWith("collection:");
 
-    // Pre-check "Add to VertiMark only" if currently viewing a local VertiMark collection
     this.vertiMarkOnlyChk.checked = viewingLocal;
 
-    // Load both Firefox folders and local VertiMark collections
     await ensureDefaultVertiMarkCollection();
     this.collections = await getLocalCollections();
     this.browserFolders = await listBrowserFolders();
 
-    // Populate collection select
-    this.colSelect.innerHTML = "";
+    this.colSelect.replaceChildren();
     for (const col of this.collections) {
       const opt = document.createElement("option");
       opt.value = col.id;
@@ -353,10 +385,11 @@ export class QuickBookmarkController {
     this.colField.hidden = !localOnly;
     this._populateFolders();
     this._updateSaveLabel();
+    this._checkDuplicateUrl();
   }
 
   _populateFolders() {
-    this.folderSelect.innerHTML = "";
+    this.folderSelect.replaceChildren();
     if (this.vertiMarkOnlyChk.checked) {
       const col = this.collections.find((c) => c.id === this.colSelect.value);
       const folders = listCollectionFolders(col);
@@ -399,15 +432,15 @@ export class QuickBookmarkController {
         return;
       }
     } else {
-      if (!rawUrl) {
+      const safeUrl = sanitizeBookmarkUrl(rawUrl, { allowAbout: true, autoPrefixHttps: true });
+      if (!safeUrl) {
+        if (this.showToast) {
+          this.showToast("Enter a valid http:// or https:// URL");
+        }
         this.urlInput.focus();
         return;
       }
     }
-
-    const normalizedUrl = !isFolder && !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(rawUrl)
-      ? `https://${rawUrl}`
-      : rawUrl;
 
     this.saveBtn.disabled = true;
     try {
@@ -418,14 +451,13 @@ export class QuickBookmarkController {
           if (this.showToast) this.showToast("Folder added to VertiMark");
         } else {
           const { collection } = await addBookmarkToLocalCollection(colId, {
-            title: title || normalizedUrl,
-            url: normalizedUrl,
+            title: title || rawUrl,
+            url: rawUrl,
             folderId: this.folderSelect.value,
             newFolderName: this.newFolderInput.value,
           });
           if (this.showToast) this.showToast(`Saved to ${collection.title}`);
         }
-        // Switch source to the target VertiMark collection so the new item is immediately visible
         await saveSettings({ activeSource: `collection:${colId}` });
       } else {
         const parentFolderId = this.folderSelect.value || "unfiled_____";
@@ -434,8 +466,8 @@ export class QuickBookmarkController {
           if (this.showToast) this.showToast("Folder added to Bookmarks");
         } else {
           await addBookmarkToBrowser({
-            title: title || normalizedUrl,
-            url: normalizedUrl,
+            title: title || rawUrl,
+            url: rawUrl,
             parentFolderId,
             newFolderName: this.newFolderInput.value,
           });

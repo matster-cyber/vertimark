@@ -1,10 +1,16 @@
 /**
  * Local bookmarks & storage service for VertiMark.
  * Reads live Firefox bookmarks via browser.bookmarks and manages
- * locally imported collections and user preferences in browser.storage.local.
+ * locally imported collections, preferences, navigation state, and undo snapshots
+ * in browser.storage.local with strict URL validation and quota error handling.
  */
 
+import { sanitizeBookmarkUrl } from "./url-safety.js";
+
 const api = typeof browser !== "undefined" ? browser : typeof chrome !== "undefined" ? chrome : null;
+
+export const DEFAULT_LOCAL_COLLECTION_ID = "vertimark_default";
+export const BULK_OPEN_WARN_THRESHOLD = 12;
 
 export const DEFAULT_SETTINGS = {
   popupMode: "flyout",       // "flyout" | "drilldown" | "tree"
@@ -12,8 +18,10 @@ export const DEFAULT_SETTINGS = {
   theme: "system",           // "system" | "light" | "dark" | "bw"
   density: "comfortable",    // "compact" | "comfortable"
   iconStyle: "monogram",     // "monogram" | "globe"
+  sortOrder: "manual",       // "manual" | "folders_first" | "name_asc"
   openInNewTab: false,
   hideEmptyRoots: true,
+  rememberLocation: true,
   defaultRoot: "all",        // "all" | "menu________" | "toolbar_____" | "unfiled_____"
   activeSource: "browser",   // "browser" | "collection:<id>"
 };
@@ -22,7 +30,30 @@ const STORAGE_KEYS = {
   SETTINGS: "vertimark_settings",
   COLLECTIONS: "vertimark_collections",
   EXPANDED_IDS: "vertimark_expanded_ids",
+  NAV_STATE: "vertimark_nav_state",
 };
+
+function generateNodeId(prefix = "vm") {
+  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+}
+
+/**
+ * Safely write to browser.storage.local with friendly quota error reporting.
+ */
+async function safeStorageSet(payload) {
+  if (!api?.storage?.local) return;
+  try {
+    await api.storage.local.set(payload);
+  } catch (err) {
+    const msg = String(err?.message || err || "");
+    if (/quota/i.test(msg)) {
+      throw new Error(
+        "Local storage quota exceeded (~5 MB limit). Delete unused local collections or import into Firefox Bookmarks."
+      );
+    }
+    throw new Error(`Could not save locally: ${msg || "unknown storage error"}`);
+  }
+}
 
 /**
  * Load user settings merged with defaults.
@@ -43,9 +74,7 @@ export async function getSettings() {
 export async function saveSettings(partial) {
   const current = await getSettings();
   const next = { ...current, ...partial };
-  if (api?.storage?.local) {
-    await api.storage.local.set({ [STORAGE_KEYS.SETTINGS]: next });
-  }
+  await safeStorageSet({ [STORAGE_KEYS.SETTINGS]: next });
   return next;
 }
 
@@ -67,10 +96,45 @@ export async function getExpandedIds() {
  * Persist expanded folder IDs for tree mode.
  */
 export async function saveExpandedIds(idSet) {
-  if (!api?.storage?.local) return;
-  await api.storage.local.set({
+  await safeStorageSet({
     [STORAGE_KEYS.EXPANDED_IDS]: Array.from(idSet),
   });
+}
+
+/**
+ * Load persisted folder navigation state (flyout / drilldown path IDs) for a source.
+ */
+export async function getSavedNavState(sourceKey) {
+  if (!api?.storage?.local || !sourceKey) return { flyoutIds: [], drillIds: [] };
+  try {
+    const res = await api.storage.local.get(STORAGE_KEYS.NAV_STATE);
+    const map = res[STORAGE_KEYS.NAV_STATE] || {};
+    const entry = map[sourceKey];
+    return {
+      flyoutIds: Array.isArray(entry?.flyoutIds) ? entry.flyoutIds : [],
+      drillIds: Array.isArray(entry?.drillIds) ? entry.drillIds : [],
+    };
+  } catch {
+    return { flyoutIds: [], drillIds: [] };
+  }
+}
+
+/**
+ * Persist folder navigation state for a source.
+ */
+export async function saveNavState(sourceKey, state) {
+  if (!api?.storage?.local || !sourceKey) return;
+  try {
+    const res = await api.storage.local.get(STORAGE_KEYS.NAV_STATE);
+    const map = { ...(res[STORAGE_KEYS.NAV_STATE] || {}) };
+    map[sourceKey] = {
+      flyoutIds: Array.isArray(state?.flyoutIds) ? state.flyoutIds : [],
+      drillIds: Array.isArray(state?.drillIds) ? state.drillIds : [],
+    };
+    await safeStorageSet({ [STORAGE_KEYS.NAV_STATE]: map });
+  } catch {
+    // Non-critical state persistence; ignore silently
+  }
 }
 
 /**
@@ -112,6 +176,35 @@ function normalizeBrowserNode(node) {
 }
 
 /**
+ * Non-mutating recursive sort according to user preference.
+ * Supports "manual" (unchanged), "folders_first", and "name_asc".
+ */
+export function applySortOrder(items, sortOrder = "manual") {
+  if (!Array.isArray(items) || sortOrder === "manual") return items;
+
+  const cmp = (a, b) => {
+    // Keep separators in place relative to neighbors as best effort
+    if (a.type === "separator" || b.type === "separator") return 0;
+    if (sortOrder === "folders_first") {
+      if (a.type === "folder" && b.type !== "folder") return -1;
+      if (a.type !== "folder" && b.type === "folder") return 1;
+    }
+    return (a.title || "").localeCompare(b.title || "", undefined, {
+      sensitivity: "base",
+      numeric: true,
+    });
+  };
+
+  return items
+    .map((item) =>
+      item.type === "folder"
+        ? { ...item, children: applySortOrder(item.children || [], sortOrder) }
+        : item
+    )
+    .sort(cmp);
+}
+
+/**
  * Fetch the live Firefox bookmark tree.
  */
 export async function getBrowserBookmarksTree(settings = DEFAULT_SETTINGS) {
@@ -127,12 +220,20 @@ export async function getBrowserBookmarksTree(settings = DEFAULT_SETTINGS) {
   if (settings.defaultRoot && settings.defaultRoot !== "all") {
     const selected = roots.find((r) => r.id === settings.defaultRoot);
     if (selected) {
-      return selected.children || [];
+      return applySortOrder(selected.children || [], settings.sortOrder);
     }
   }
 
   if (settings.hideEmptyRoots) {
     roots = roots.filter((r) => r.children && r.children.length > 0);
+  }
+
+  // Only sort inside each root container when showing all Firefox built-in roots
+  if (settings.sortOrder && settings.sortOrder !== "manual") {
+    return roots.map((r) => ({
+      ...r,
+      children: applySortOrder(r.children || [], settings.sortOrder),
+    }));
   }
 
   return roots;
@@ -178,10 +279,22 @@ export async function saveLocalCollection(tree) {
     children: tree.children || [],
   };
   collections.push(entry);
-  if (api?.storage?.local) {
-    await api.storage.local.set({ [STORAGE_KEYS.COLLECTIONS]: collections });
-  }
+  await safeStorageSet({ [STORAGE_KEYS.COLLECTIONS]: collections });
   return entry;
+}
+
+/**
+ * Rename a local VertiMark collection.
+ */
+export async function renameLocalCollection(collectionId, newTitle) {
+  const cleanTitle = (newTitle || "").trim();
+  if (!cleanTitle) return null;
+  const collections = await getLocalCollections();
+  const col = collections.find((c) => c.id === collectionId);
+  if (!col) return null;
+  col.title = cleanTitle;
+  await safeStorageSet({ [STORAGE_KEYS.COLLECTIONS]: collections });
+  return col;
 }
 
 /**
@@ -190,60 +303,178 @@ export async function saveLocalCollection(tree) {
 export async function deleteLocalCollection(collectionId) {
   const collections = await getLocalCollections();
   const next = collections.filter((c) => c.id !== collectionId);
-  if (api?.storage?.local) {
-    await api.storage.local.set({ [STORAGE_KEYS.COLLECTIONS]: next });
-  }
+  await safeStorageSet({ [STORAGE_KEYS.COLLECTIONS]: next });
   return next;
 }
 
 /**
- * Delete a single item from a local collection recursively.
+ * Delete a single item from a local collection recursively and return a snapshot for Undo.
  */
 export async function deleteItemFromLocalCollection(collectionId, itemId) {
   const collections = await getLocalCollections();
   const col = collections.find((c) => c.id === collectionId);
-  if (!col) return;
+  if (!col) return null;
 
-  function prune(list) {
-    return list
-      .filter((item) => item.id !== itemId)
-      .map((item) =>
-        item.type === "folder" ? { ...item, children: prune(item.children || []) } : item
-      );
-  }
+  let removedSnapshot = null;
 
-  col.children = prune(col.children || []);
-  if (api?.storage?.local) {
-    await api.storage.local.set({ [STORAGE_KEYS.COLLECTIONS]: collections });
-  }
-}
-
-/**
- * Rename a bookmark or folder inside a local VertiMark collection recursively.
- */
-export async function renameItemInLocalCollection(collectionId, itemId, newTitle) {
-  const cleanTitle = (newTitle || "").trim();
-  if (!cleanTitle) return;
-  const collections = await getLocalCollections();
-  const col = collections.find((c) => c.id === collectionId);
-  if (!col) return;
-
-  function renameIn(list) {
-    for (const item of list || []) {
+  function removeFrom(list, parentId) {
+    for (let i = 0; i < (list || []).length; i++) {
+      const item = list[i];
       if (item.id === itemId) {
-        item.title = cleanTitle;
+        removedSnapshot = { parentId, index: i, item };
+        list.splice(i, 1);
         return true;
       }
-      if (item.type === "folder" && renameIn(item.children)) {
+      if (item.type === "folder" && removeFrom(item.children, item.id)) {
         return true;
       }
     }
     return false;
   }
 
-  if (renameIn(col.children) && api?.storage?.local) {
-    await api.storage.local.set({ [STORAGE_KEYS.COLLECTIONS]: collections });
+  if (removeFrom(col.children, "")) {
+    await safeStorageSet({ [STORAGE_KEYS.COLLECTIONS]: collections });
   }
+  return removedSnapshot;
+}
+
+/**
+ * Restore a previously deleted item snapshot back into a local collection (Undo).
+ */
+export async function restoreItemToLocalCollection(collectionId, snapshot) {
+  if (!snapshot?.item) return false;
+  const collections = await getLocalCollections();
+  const col = collections.find((c) => c.id === collectionId);
+  if (!col) return false;
+
+  let targetList = col.children;
+  if (snapshot.parentId) {
+    const parent = findFolderById(col.children, snapshot.parentId);
+    if (parent) {
+      if (!Array.isArray(parent.children)) parent.children = [];
+      targetList = parent.children;
+    }
+  }
+
+  const idx = Math.max(0, Math.min(snapshot.index ?? targetList.length, targetList.length));
+  targetList.splice(idx, 0, snapshot.item);
+  await safeStorageSet({ [STORAGE_KEYS.COLLECTIONS]: collections });
+  return true;
+}
+
+/**
+ * Rename a bookmark or folder inside a local VertiMark collection recursively.
+ */
+export async function renameItemInLocalCollection(collectionId, itemId, newTitle) {
+  return updateItemInLocalCollection(collectionId, itemId, { title: newTitle });
+}
+
+/**
+ * Update a bookmark's title and/or URL (or folder title) inside a local VertiMark collection.
+ */
+export async function updateItemInLocalCollection(collectionId, itemId, { title, url } = {}) {
+  const collections = await getLocalCollections();
+  const col = collections.find((c) => c.id === collectionId);
+  if (!col) return null;
+
+  let updatedNode = null;
+
+  function updateIn(list) {
+    for (const item of list || []) {
+      if (item.id === itemId) {
+        if (typeof title === "string" && title.trim()) {
+          item.title = title.trim();
+        }
+        if (item.type === "bookmark" && typeof url === "string") {
+          const safeUrl = sanitizeBookmarkUrl(url, { allowAbout: true, autoPrefixHttps: true });
+          if (!safeUrl) {
+            throw new Error("Unsupported or invalid URL. Only http://, https://, and safe about: URLs are allowed.");
+          }
+          item.url = safeUrl;
+        }
+        updatedNode = item;
+        return true;
+      }
+      if (item.type === "folder" && updateIn(item.children)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  if (updateIn(col.children)) {
+    await safeStorageSet({ [STORAGE_KEYS.COLLECTIONS]: collections });
+  }
+  return updatedNode;
+}
+
+function isDescendantOf(folderNode, candidateId) {
+  if (!folderNode || folderNode.type !== "folder") return false;
+  for (const child of folderNode.children || []) {
+    if (child.id === candidateId) return true;
+    if (child.type === "folder" && isDescendantOf(child, candidateId)) return true;
+  }
+  return false;
+}
+
+/**
+ * Move/reorder an item within a local VertiMark collection.
+ * Prevents moving a folder into itself or one of its own descendants.
+ */
+export async function moveItemInLocalCollection(collectionId, itemId, targetParentId = "", targetIndex = null) {
+  if (!itemId || itemId === targetParentId) return false;
+  const collections = await getLocalCollections();
+  const col = collections.find((c) => c.id === collectionId);
+  if (!col) return false;
+
+  // Locate and detach the item first (after verifying no cycle)
+  let sourceList = null;
+  let sourceIdx = -1;
+  let movingItem = null;
+
+  function locate(list) {
+    for (let i = 0; i < (list || []).length; i++) {
+      if (list[i].id === itemId) {
+        sourceList = list;
+        sourceIdx = i;
+        movingItem = list[i];
+        return true;
+      }
+      if (list[i].type === "folder" && locate(list[i].children)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  if (!locate(col.children) || !movingItem) return false;
+
+  // Cycle check: cannot move a folder into itself or any of its descendants
+  if (movingItem.type === "folder" && targetParentId && isDescendantOf(movingItem, targetParentId)) {
+    throw new Error("Cannot move a folder into one of its own subfolders.");
+  }
+
+  let destList = col.children;
+  if (targetParentId) {
+    const destFolder = findFolderById(col.children, targetParentId);
+    if (!destFolder) return false;
+    if (!Array.isArray(destFolder.children)) destFolder.children = [];
+    destList = destFolder.children;
+  }
+
+  // Remove from original list
+  sourceList.splice(sourceIdx, 1);
+
+  // Adjust index if moving downward within the same list
+  let insertIdx = typeof targetIndex === "number" ? targetIndex : destList.length;
+  if (sourceList === destList && typeof targetIndex === "number" && sourceIdx < targetIndex) {
+    insertIdx -= 1;
+  }
+  insertIdx = Math.max(0, Math.min(insertIdx, destList.length));
+
+  destList.splice(insertIdx, 0, movingItem);
+  await safeStorageSet({ [STORAGE_KEYS.COLLECTIONS]: collections });
+  return true;
 }
 
 /**
@@ -268,18 +499,20 @@ export async function importTreeIntoBrowser(tree, parentFolderId = "unfiled_____
         try {
           await api.bookmarks.create({ parentId, type: "separator" });
         } catch {
-          // Some environments restrict separators; ignore safely
+          // Ignore if environment restricts separators
         }
       } else if (node.type === "bookmark" && node.url) {
+        const safeUrl = sanitizeBookmarkUrl(node.url, { allowAbout: false });
+        if (!safeUrl) continue;
         try {
           await api.bookmarks.create({
             parentId,
-            title: node.title || node.url,
-            url: node.url,
+            title: node.title || safeUrl,
+            url: safeUrl,
           });
           createdBookmarks += 1;
         } catch {
-          // Skip invalid or restricted URLs (e.g., javascript: or chrome://)
+          // Skip URLs rejected by Firefox
         }
       } else if (node.type === "folder") {
         const created = await api.bookmarks.create({
@@ -319,13 +552,12 @@ export async function loadActiveBookmarks(settings) {
         source,
         collectionId: found.id,
         title: found.title,
-        items: found.children || [],
+        items: applySortOrder(found.children || [], settings.sortOrder),
         isBrowserSource: false,
       };
     }
   }
 
-  // Fallback to browser bookmarks if collection was removed
   return {
     source: "browser",
     title: "Browser Bookmarks",
@@ -335,40 +567,45 @@ export async function loadActiveBookmarks(settings) {
 }
 
 /**
- * Open a bookmark URL respecting click modifiers and user settings.
+ * Open a bookmark URL safely (strict scheme allowlist) respecting click modifiers and settings.
  */
 export async function openBookmarkUrl(url, { newTab = false, background = false, newWindow = false } = {}) {
-  if (!url) return;
+  const safeUrl = sanitizeBookmarkUrl(url, { allowAbout: true });
+  if (!safeUrl) {
+    throw new Error("Blocked unsafe or unsupported URL.");
+  }
+
   if (!api?.tabs) {
-    window.open(url, "_blank", "noopener");
+    window.open(safeUrl, "_blank", "noopener,noreferrer");
     return;
   }
 
   if (newWindow && api.windows?.create) {
-    await api.windows.create({ url });
+    await api.windows.create({ url: safeUrl });
     return;
   }
 
   if (newTab || background) {
-    await api.tabs.create({ url, active: !background });
+    await api.tabs.create({ url: safeUrl, active: !background });
     return;
   }
 
   const tabs = await api.tabs.query({ active: true, currentWindow: true });
   if (tabs && tabs[0]) {
-    await api.tabs.update(tabs[0].id, { url });
+    await api.tabs.update(tabs[0].id, { url: safeUrl });
   } else {
-    await api.tabs.create({ url, active: true });
+    await api.tabs.create({ url: safeUrl, active: true });
   }
 }
 
 /**
- * Open all direct bookmarks inside a folder in new tabs.
+ * Open all direct safe bookmarks inside a folder in new tabs.
  */
 export async function openAllInFolder(folderNode) {
   const urls = (folderNode.children || [])
     .filter((item) => item.type === "bookmark" && item.url)
-    .map((item) => item.url);
+    .map((item) => sanitizeBookmarkUrl(item.url, { allowAbout: true }))
+    .filter(Boolean);
 
   for (let i = 0; i < urls.length; i++) {
     await openBookmarkUrl(urls[i], { newTab: true, background: i > 0 });
@@ -383,10 +620,14 @@ export async function bookmarkCurrentTab(parentFolderId) {
   const tabs = await api.tabs.query({ active: true, currentWindow: true });
   const tab = tabs && tabs[0];
   if (!tab || !tab.url) return null;
+  const safeUrl = sanitizeBookmarkUrl(tab.url, { allowAbout: true });
+  if (!safeUrl) {
+    throw new Error("Current page URL cannot be bookmarked.");
+  }
   return api.bookmarks.create({
     parentId: parentFolderId,
-    title: tab.title || tab.url,
-    url: tab.url,
+    title: tab.title || safeUrl,
+    url: safeUrl,
   });
 }
 
@@ -397,7 +638,7 @@ export async function createBrowserSubfolder(parentFolderId, title) {
   if (!api?.bookmarks?.create) return null;
   return api.bookmarks.create({
     parentId: parentFolderId,
-    title: title || "New Folder",
+    title: (title || "New Folder").trim(),
   });
 }
 
@@ -408,6 +649,36 @@ export async function renameBrowserNode(nodeId, newTitle) {
   const cleanTitle = (newTitle || "").trim();
   if (!api?.bookmarks?.update || !cleanTitle) return null;
   return api.bookmarks.update(nodeId, { title: cleanTitle });
+}
+
+/**
+ * Update a Firefox bookmark's title and/or URL.
+ */
+export async function updateBrowserBookmark(nodeId, { title, url } = {}) {
+  if (!api?.bookmarks?.update) return null;
+  const changes = {};
+  if (typeof title === "string" && title.trim()) {
+    changes.title = title.trim();
+  }
+  if (typeof url === "string") {
+    const safeUrl = sanitizeBookmarkUrl(url, { allowAbout: true, autoPrefixHttps: true });
+    if (!safeUrl) {
+      throw new Error("Unsupported or invalid URL. Only http://, https://, and safe about: URLs are allowed.");
+    }
+    changes.url = safeUrl;
+  }
+  return api.bookmarks.update(nodeId, changes);
+}
+
+/**
+ * Move/reorder a Firefox bookmark or folder via browser.bookmarks.move.
+ */
+export async function moveBrowserNode(nodeId, { parentId, index } = {}) {
+  if (!api?.bookmarks?.move || !nodeId) return null;
+  const dest = {};
+  if (parentId) dest.parentId = parentId;
+  if (typeof index === "number" && index >= 0) dest.index = index;
+  return api.bookmarks.move(nodeId, dest);
 }
 
 /**
@@ -443,8 +714,14 @@ export function subscribeToChanges(callback) {
     }
   }
   if (api?.storage?.onChanged) {
-    api.storage.onChanged.addListener(debounced);
-    events.push([api.storage.onChanged, debounced]);
+    const storageListener = (changes) => {
+      // Ignore pure nav-state writes so persisting open folders doesn't trigger a full menu refresh
+      const keys = Object.keys(changes || {});
+      if (keys.length === 1 && keys[0] === STORAGE_KEYS.NAV_STATE) return;
+      debounced();
+    };
+    api.storage.onChanged.addListener(storageListener);
+    events.push([api.storage.onChanged, storageListener]);
   }
 
   return () => {
@@ -453,12 +730,6 @@ export function subscribeToChanges(callback) {
       emitter.removeListener(fn);
     }
   };
-}
-
-export const DEFAULT_LOCAL_COLLECTION_ID = "vertimark_default";
-
-function generateNodeId(prefix = "vm") {
-  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 }
 
 /**
@@ -519,9 +790,7 @@ export async function ensureDefaultVertiMarkCollection() {
     children: [],
   };
   collections.unshift(found);
-  if (api?.storage?.local) {
-    await api.storage.local.set({ [STORAGE_KEYS.COLLECTIONS]: collections });
-  }
+  await safeStorageSet({ [STORAGE_KEYS.COLLECTIONS]: collections });
   return found;
 }
 
@@ -562,8 +831,9 @@ export async function addBookmarkToLocalCollection(
   collectionId,
   { title, url, folderId = "", newFolderName = "" }
 ) {
-  if (!url || !url.trim()) {
-    throw new Error("A valid URL is required.");
+  const safeUrl = sanitizeBookmarkUrl(url, { allowAbout: true, autoPrefixHttps: true });
+  if (!safeUrl) {
+    throw new Error("Unsupported or invalid URL. Only http://, https://, and safe about: URLs are allowed.");
   }
 
   let collections = await getLocalCollections();
@@ -598,14 +868,12 @@ export async function addBookmarkToLocalCollection(
   const bookmark = {
     id: generateNodeId("bmk"),
     type: "bookmark",
-    title: (title || url).trim(),
-    url: url.trim(),
+    title: (title || safeUrl).trim(),
+    url: safeUrl,
   };
   targetList.push(bookmark);
 
-  if (api?.storage?.local) {
-    await api.storage.local.set({ [STORAGE_KEYS.COLLECTIONS]: collections });
-  }
+  await safeStorageSet({ [STORAGE_KEYS.COLLECTIONS]: collections });
   return { collection: col, bookmark };
 }
 
@@ -634,10 +902,26 @@ export async function createSubfolderInLocalCollection(collectionId, parentFolde
   };
   targetList.push(folder);
 
-  if (api?.storage?.local) {
-    await api.storage.local.set({ [STORAGE_KEYS.COLLECTIONS]: collections });
-  }
+  await safeStorageSet({ [STORAGE_KEYS.COLLECTIONS]: collections });
   return folder;
+}
+
+/**
+ * Check whether a URL is already bookmarked inside a specific local collection.
+ */
+export async function isUrlInCollection(collectionId, url) {
+  if (!url || !collectionId) return false;
+  const collections = await getLocalCollections();
+  const col = collections.find((c) => c.id === collectionId);
+  if (!col) return false;
+  function hasUrl(list) {
+    for (const item of list || []) {
+      if (item.type === "bookmark" && item.url === url) return true;
+      if (item.type === "folder" && hasUrl(item.children)) return true;
+    }
+    return false;
+  }
+  return hasUrl(col.children);
 }
 
 /**
@@ -657,20 +941,25 @@ export async function isUrlInLocalCollections(url) {
 }
 
 /**
+ * Check whether a URL is already bookmarked in Firefox's built-in bookmarks.
+ */
+export async function isUrlInBrowserBookmarks(url) {
+  if (!url || !api?.bookmarks?.search) return false;
+  try {
+    const matches = await api.bookmarks.search({ url });
+    return Array.isArray(matches) && matches.length > 0;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Check whether a URL is bookmarked in Firefox or any local VertiMark collection.
  */
 export async function isUrlBookmarkedAnywhere(url) {
   if (!url) return false;
   if (await isUrlInLocalCollections(url)) return true;
-  if (api?.bookmarks?.search) {
-    try {
-      const matches = await api.bookmarks.search({ url });
-      return Array.isArray(matches) && matches.length > 0;
-    } catch {
-      return false;
-    }
-  }
-  return false;
+  return isUrlInBrowserBookmarks(url);
 }
 
 /**
@@ -706,8 +995,9 @@ export async function addBookmarkToBrowser({ title, url, parentFolderId = "unfil
   if (!api?.bookmarks?.create) {
     throw new Error("Firefox bookmarks API is not available.");
   }
-  if (!url || !url.trim()) {
-    throw new Error("A valid URL is required.");
+  const safeUrl = sanitizeBookmarkUrl(url, { allowAbout: true, autoPrefixHttps: true });
+  if (!safeUrl) {
+    throw new Error("Unsupported or invalid URL. Only http://, https://, and safe about: URLs are allowed.");
   }
 
   let targetParentId = parentFolderId || "unfiled_____";
@@ -722,8 +1012,8 @@ export async function addBookmarkToBrowser({ title, url, parentFolderId = "unfil
 
   return api.bookmarks.create({
     parentId: targetParentId,
-    title: (title || url).trim(),
-    url: url.trim(),
+    title: (title || safeUrl).trim(),
+    url: safeUrl,
   });
 }
 

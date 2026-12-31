@@ -38,11 +38,14 @@
     import {
       parseBookmarksHtml,
       parseBookmarksJson,
+      deduplicateTree,
       exportToNetscapeHtml,
       exportToJson,
       countTreeStats,
     } from "../shared/importer.js";
-    import { extractDomainInfo } from "../shared/icons.js";
+    import { sanitizeBookmarkUrl } from "../shared/url-safety.js";
+    import { extractDomainInfo, createSvgIcon } from "../shared/icons.js";
+    import { applySortOrder } from "../shared/bookmarks-service.js";
     import { VerticalMenuController } from "../shared/menu-renderer.js";
 
     const resultsEl = document.getElementById("results");
@@ -145,6 +148,46 @@
       const info = extractDomainInfo("https://www.mozilla.org/en-US/");
       assertEqual(info.host, "mozilla.org", "strips www.");
       assertEqual(info.letter, "M", "monogram letter");
+    });
+
+    test("Blocks unsafe URL schemes (javascript:, data:, file:) and allows safe URLs", () => {
+      assertEqual(sanitizeBookmarkUrl("javascript:alert(1)"), null, "blocks javascript:");
+      assertEqual(sanitizeBookmarkUrl("data:text/html,<script>alert(1)</script>"), null, "blocks data:");
+      assertEqual(sanitizeBookmarkUrl("file:///etc/passwd"), null, "blocks file:");
+      assertEqual(sanitizeBookmarkUrl("https://mozilla.org"), "https://mozilla.org", "allows https:");
+      assertEqual(sanitizeBookmarkUrl("about:preferences"), "about:preferences", "allows safe about:");
+      assertEqual(sanitizeBookmarkUrl("about:evilpage"), null, "blocks unknown about:");
+    });
+
+    test("Strips unsafe URLs during HTML import and deduplicates URLs", () => {
+      const dirtyHtml = `<!DOCTYPE NETSCAPE-Bookmark-file-1><DL><p>
+        <DT><A HREF="javascript:alert(1)">Bad</A>
+        <DT><A HREF="https://example.com/">Good 1</A>
+        <DT><A HREF="https://example.com/">Good Dup</A>
+      </DL><p>`;
+      const parsed = parseBookmarksHtml(dirtyHtml);
+      assertEqual(parsed.skippedUnsafe, 1, "tracks skipped unsafe URLs");
+      assertEqual(parsed.children.length, 2, "only safe URLs kept");
+      const deduped = deduplicateTree(parsed.children);
+      assertEqual(deduped.removedCount, 1, "removes 1 duplicate");
+      assertEqual(deduped.children.length, 1, "1 unique bookmark remains");
+    });
+
+    test("Sorts folders first and builds SVG icons via DOM APIs", () => {
+      const sorted = applySortOrder(
+        [
+          { id: "1", type: "bookmark", title: "Zebra", url: "https://z.example" },
+          { id: "2", type: "folder", title: "Beta", children: [] },
+          { id: "3", type: "folder", title: "Alpha", children: [] },
+        ],
+        "folders_first"
+      );
+      assertEqual(sorted[0].title, "Alpha", "folder Alpha first");
+      assertEqual(sorted[1].title, "Beta", "folder Beta second");
+      assertEqual(sorted[2].title, "Zebra", "bookmark last");
+      const icon = createSvgIcon("settings");
+      assertEqual(icon.tagName.toLowerCase(), "svg", "creates SVG node");
+      assertEqual(icon.children.length > 0, true, "has DOM children");
     });
 
     summaryEl.textContent = `Completed ${passed + failed} tests: ${passed} passed, ${failed} failed.`;

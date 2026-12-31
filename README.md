@@ -19,10 +19,17 @@
   - Displays your live Firefox bookmarks (`Bookmarks Menu`, `Bookmarks Toolbar`, `Other Bookmarks`, `Mobile Bookmarks`) and updates automatically when bookmarks change.
   - Import standard **Netscape Bookmark HTML** (`bookmarks.html` from Firefox/Chrome/Edge/Safari) or **JSON** bookmark backups either as a **Local VertiMark Collection** (without touching Firefox's bookmarks) or directly into Firefox Bookmarks.
   - Export bookmarks locally to HTML or JSON at any time.
-- **100% Local & Private**
-  - Enforced by Content Security Policy (`connect-src 'none'`).
-  - Zero external requests — bookmark icons use local deterministic domain monogram badges or local SVG icons instead of external favicon servers.
-  - Zero build step and zero third-party dependencies.
+- **Full Organization (Drag & Drop, Edit, Move, Sort, Undo)**
+  - Drag and drop bookmarks or folders to reorder them or move them into other folders, or right-click for **Edit Bookmark**, **Rename** (`F2`), **Move to Folder**, **New Subfolder**, and **Delete** (with confirmation for non-empty folders and 5-second **Undo** for local VertiMark collections).
+  - Choose between **Manual**, **Folders First (A–Z)**, or **Alphabetical (A–Z)** sorting, and optionally remember your last open folder across popup re-opens.
+- **100% Local & Hardened Security**
+  - Enforced by strict Content Security Policy (`connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';`) and zero telemetry (`data_collection_permissions: ["none"]`).
+  - Strict URL scheme allowlist (`http:`, `https:`, and safe `about:` pages) blocks `javascript:`, `data:`, and `file:` URLs on import, creation, editing, and opening.
+  - Zero `innerHTML` sinks, 10 MB / 32-level import safety caps, and zero third-party dependencies.
+- **Permissions**:
+  - `bookmarks`: Read, create, edit, move, and delete Firefox bookmarks.
+  - `storage`: Save local VertiMark collections, preferences, and folder state locally.
+  - `tabs`: Open bookmarks in current/new/background tabs and pre-fill the active tab in **Add to Bookmarks**.
 - **Keyboard Navigation & Context Menu**
   - `ArrowUp` / `ArrowDown` to navigate, `ArrowRight` / `Enter` to open submenus or bookmarks, `ArrowLeft` / `Escape` to close submenus, `/` to focus search.
   - Left-click to open, Middle-click or `Ctrl+Click` to open in background tab, `Shift+Click` for new window, and Right-click for context actions (including **Open All in Tabs**, **Bookmark Current Tab Here**, **Rename**, and **Delete**).
@@ -64,11 +71,13 @@ vertimark/
 ├── icons/
 │   └── vertimark.svg             # Extension SVG icon
 ├── shared/
-│   ├── styles.css                # Firefox-native light/dark vertical menu styling
-│   ├── icons.js                  # Local SVG icons & deterministic domain monograms
-│   ├── importer.js               # Local Netscape HTML & JSON bookmark parser/exporter
-│   ├── bookmarks-service.js      # Firefox bookmarks API + local collections + settings
-│   └── menu-renderer.js          # Vertical menu engine (flyout, drill-down, tree, search)
+│   ├── styles.css                # Firefox-native light/dark/B&W vertical menu styling
+│   ├── url-safety.js             # Strict URL scheme allowlist (blocks javascript:/data:/file:)
+│   ├── icons.js                  # DOM-safe local SVG icons & deterministic domain monograms
+│   ├── importer.js               # Hardened Netscape HTML & JSON parser/deduplicator/exporter
+│   ├── bookmarks-service.js      # Firefox bookmarks API + local collections + move/undo/state
+│   ├── quick-bookmark.js         # Theme toggle + unified Add to Bookmarks / + drawer
+│   └── menu-renderer.js          # Vertical menu engine (flyout, drill-down, tree, drag-drop, inline dialogs)
 ├── popup/                        # Toolbar vertical menu popup
 ├── sidebar/                      # Native Firefox vertical sidebar panel
 ├── options/                      # Local import/export manager & settings UI
