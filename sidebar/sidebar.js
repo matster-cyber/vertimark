@@ -9,10 +9,18 @@ import {
 } from "../shared/bookmarks-service.js";
 import { countTreeStats } from "../shared/importer.js";
 import { VerticalMenuController } from "../shared/menu-renderer.js";
+import {
+  renderThemeToggleButton,
+  bindThemeToggle,
+  QuickBookmarkController,
+} from "../shared/quick-bookmark.js";
 
 const api = typeof browser !== "undefined" ? browser : typeof chrome !== "undefined" ? chrome : null;
 
 const sourceSelect = document.getElementById("sourceSelect");
+const bookmarkPageBtn = document.getElementById("bookmarkPageBtn");
+const themeToggleBtn = document.getElementById("themeToggleBtn");
+const bookmarkDrawer = document.getElementById("bookmarkDrawer");
 const modeDrillBtn = document.getElementById("modeDrillBtn");
 const modeTreeBtn = document.getElementById("modeTreeBtn");
 const openOptionsBtn = document.getElementById("openOptionsBtn");
@@ -33,6 +41,7 @@ importBtn.appendChild(document.createTextNode("Import / Export"));
 
 let settings = null;
 let menu = null;
+let quickBookmark = null;
 
 function updateModeButtons(activeMode) {
   modeDrillBtn.classList.toggle("is-active", activeMode === "drilldown");
@@ -62,6 +71,7 @@ async function populateSources() {
 async function refresh() {
   settings = await getSettings();
   applyAppearance(settings);
+  renderThemeToggleButton(themeToggleBtn, settings);
   await populateSources();
 
   const active = await loadActiveBookmarks(settings);
@@ -72,6 +82,7 @@ async function refresh() {
   menu.setMode(settings.sidebarMode || "drilldown");
   updateModeButtons(menu.mode);
   menu.setData(active.items, active);
+  if (quickBookmark) await quickBookmark.updateIndicator();
 }
 
 async function setSidebarMode(mode) {
@@ -92,7 +103,37 @@ async function init() {
     onDataMutated: () => refresh(),
   });
   await menu.init();
+
+  quickBookmark = new QuickBookmarkController({
+    triggerBtn: bookmarkPageBtn,
+    drawerEl: bookmarkDrawer,
+    getSettings: () => settings,
+    onSaved: () => refresh(),
+    showToast: (msg) => menu.showToast(msg),
+  });
+
+  bindThemeToggle(
+    themeToggleBtn,
+    () => settings,
+    (updated) => {
+      settings = updated;
+      menu.setSettings(updated);
+    }
+  );
+
   await refresh();
+
+  // Keep bookmark indicator updated when switching tabs while sidebar stays open
+  if (api?.tabs?.onActivated) {
+    api.tabs.onActivated.addListener(() => quickBookmark.updateIndicator());
+  }
+  if (api?.tabs?.onUpdated) {
+    api.tabs.onUpdated.addListener((_tabId, changeInfo) => {
+      if (changeInfo.url || changeInfo.status === "complete") {
+        quickBookmark.updateIndicator();
+      }
+    });
+  }
 
   sourceSelect.addEventListener("change", async () => {
     settings = await saveSettings({ activeSource: sourceSelect.value });

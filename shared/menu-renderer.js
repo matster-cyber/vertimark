@@ -15,6 +15,9 @@ import {
   createBrowserSubfolder,
   deleteBrowserNode,
   deleteItemFromLocalCollection,
+  getActiveTabInfo,
+  addBookmarkToLocalCollection,
+  createSubfolderInLocalCollection,
   getExpandedIds,
   saveExpandedIds,
 } from "./bookmarks-service.js";
@@ -610,6 +613,37 @@ export class VerticalMenuController {
               const name = window.prompt("New folder name:", "New Folder");
               if (name && name.trim()) {
                 await createBrowserSubfolder(item.id, name.trim());
+                this.showToast("Folder created");
+                if (this.onDataMutated) this.onDataMutated();
+              }
+            },
+          }
+        );
+      } else if (!this.sourceMeta.isBrowserSource && this.sourceMeta.collectionId && item.id) {
+        actions.push(
+          {
+            label: "Bookmark Current Tab Here",
+            onClick: async () => {
+              const tab = await getActiveTabInfo();
+              if (!tab) {
+                this.showToast("No active page to bookmark");
+                return;
+              }
+              await addBookmarkToLocalCollection(this.sourceMeta.collectionId, {
+                title: tab.title,
+                url: tab.url,
+                folderId: item.id,
+              });
+              this.showToast("Bookmarked to VertiMark");
+              if (this.onDataMutated) this.onDataMutated();
+            },
+          },
+          {
+            label: "New Subfolder...",
+            onClick: async () => {
+              const name = window.prompt("New folder name:", "New Folder");
+              if (name && name.trim()) {
+                await createSubfolderInLocalCollection(this.sourceMeta.collectionId, item.id, name.trim());
                 this.showToast("Folder created");
                 if (this.onDataMutated) this.onDataMutated();
               }

@@ -10,6 +10,10 @@
   - **Collapsible Tree**: Inline expandable folders with persistent open/closed state.
 - **Vertical Sidebar Panel** (`Alt+Shift+V`)
   - Docks natively in Firefox's sidebar with Drill-Down Submenus or Collapsible Tree view.
+- **Bookmark to VertiMark (VertiMark-Only)**
+  - Click the bookmark icon in the popup or sidebar header to save the current tab directly into VertiMark's local bookmarks (`VertiMark Bookmarks` or any local collection/folder) without touching Firefox's built-in bookmarks.
+- **One-Click Light / Dark Mode**
+  - Switch between Light and Dark themes directly inside the popup or sidebar header (or match your system theme in Options).
 - **Live Firefox Bookmarks + Local Import/Export**
   - Displays your live Firefox bookmarks (`Bookmarks Menu`, `Bookmarks Toolbar`, `Other Bookmarks`, `Mobile Bookmarks`) and updates automatically when bookmarks change.
   - Import standard **Netscape Bookmark HTML** (`bookmarks.html` from Firefox/Chrome/Edge/Safari) or **JSON** bookmark backups either as a **Local VertiMark Collection** (without touching Firefox's bookmarks) or directly into Firefox Bookmarks.

@@ -418,6 +418,205 @@ export function subscribeToChanges(callback) {
   };
 }
 
+export const DEFAULT_LOCAL_COLLECTION_ID = "vertimark_default";
+
+function generateNodeId(prefix = "vm") {
+  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+}
+
+/**
+ * Resolve the effective theme ("light" or "dark") given a theme setting.
+ */
+export function resolveEffectiveTheme(theme = "system") {
+  if (theme === "dark") return "dark";
+  if (theme === "light") return "light";
+  if (typeof window !== "undefined" && window.matchMedia) {
+    return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  }
+  return "light";
+}
+
+/**
+ * Toggle immediately between light and dark themes and persist locally.
+ */
+export async function toggleLightDarkTheme(currentSettings) {
+  const effective = resolveEffectiveTheme(currentSettings?.theme || "system");
+  const nextTheme = effective === "dark" ? "light" : "dark";
+  const updated = await saveSettings({ theme: nextTheme });
+  applyAppearance(updated);
+  return updated;
+}
+
+/**
+ * Query the currently active tab's title and URL.
+ */
+export async function getActiveTabInfo() {
+  if (!api?.tabs?.query) return null;
+  try {
+    const tabs = await api.tabs.query({ active: true, currentWindow: true });
+    const tab = tabs && tabs[0];
+    if (!tab || !tab.url) return null;
+    return {
+      title: tab.title || tab.url,
+      url: tab.url,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Ensure the default "VertiMark Bookmarks" local collection exists.
+ */
+export async function ensureDefaultVertiMarkCollection() {
+  const collections = await getLocalCollections();
+  let found = collections.find((c) => c.id === DEFAULT_LOCAL_COLLECTION_ID);
+  if (found) return found;
+
+  found = {
+    id: DEFAULT_LOCAL_COLLECTION_ID,
+    title: "VertiMark Bookmarks",
+    importedAt: new Date().toISOString(),
+    children: [],
+  };
+  collections.unshift(found);
+  if (api?.storage?.local) {
+    await api.storage.local.set({ [STORAGE_KEYS.COLLECTIONS]: collections });
+  }
+  return found;
+}
+
+/**
+ * Flatten all folders in a local collection for folder picker dropdowns.
+ */
+export function listCollectionFolders(collection) {
+  const result = [{ id: "", label: "(Top Level)" }];
+  function walk(list, prefix) {
+    for (const item of list || []) {
+      if (item.type === "folder") {
+        const label = prefix ? `${prefix} › ${item.title}` : item.title;
+        result.push({ id: item.id, label });
+        walk(item.children, label);
+      }
+    }
+  }
+  walk(collection?.children || [], "");
+  return result;
+}
+
+function findFolderById(list, folderId) {
+  for (const item of list || []) {
+    if (item.type === "folder") {
+      if (item.id === folderId) return item;
+      const deeper = findFolderById(item.children, folderId);
+      if (deeper) return deeper;
+    }
+  }
+  return null;
+}
+
+/**
+ * Add a bookmark (and optionally create a new subfolder) into a local VertiMark collection.
+ * Does NOT modify Firefox's built-in bookmarks.
+ */
+export async function addBookmarkToLocalCollection(
+  collectionId,
+  { title, url, folderId = "", newFolderName = "" }
+) {
+  if (!url || !url.trim()) {
+    throw new Error("A valid URL is required.");
+  }
+
+  let collections = await getLocalCollections();
+  let col = collections.find((c) => c.id === collectionId);
+  if (!col) {
+    col = await ensureDefaultVertiMarkCollection();
+    collections = await getLocalCollections();
+    col = collections.find((c) => c.id === col.id);
+  }
+
+  let targetList = col.children;
+  if (folderId) {
+    const parentFolder = findFolderById(col.children, folderId);
+    if (parentFolder) {
+      if (!Array.isArray(parentFolder.children)) parentFolder.children = [];
+      targetList = parentFolder.children;
+    }
+  }
+
+  const trimmedNewFolder = (newFolderName || "").trim();
+  if (trimmedNewFolder) {
+    const createdFolder = {
+      id: generateNodeId("fld"),
+      type: "folder",
+      title: trimmedNewFolder,
+      children: [],
+    };
+    targetList.push(createdFolder);
+    targetList = createdFolder.children;
+  }
+
+  const bookmark = {
+    id: generateNodeId("bmk"),
+    type: "bookmark",
+    title: (title || url).trim(),
+    url: url.trim(),
+  };
+  targetList.push(bookmark);
+
+  if (api?.storage?.local) {
+    await api.storage.local.set({ [STORAGE_KEYS.COLLECTIONS]: collections });
+  }
+  return { collection: col, bookmark };
+}
+
+/**
+ * Create a new subfolder inside a local VertiMark collection.
+ */
+export async function createSubfolderInLocalCollection(collectionId, parentFolderId, title) {
+  const collections = await getLocalCollections();
+  const col = collections.find((c) => c.id === collectionId);
+  if (!col) return null;
+
+  let targetList = col.children;
+  if (parentFolderId) {
+    const parentFolder = findFolderById(col.children, parentFolderId);
+    if (parentFolder) {
+      if (!Array.isArray(parentFolder.children)) parentFolder.children = [];
+      targetList = parentFolder.children;
+    }
+  }
+
+  const folder = {
+    id: generateNodeId("fld"),
+    type: "folder",
+    title: (title || "New Folder").trim(),
+    children: [],
+  };
+  targetList.push(folder);
+
+  if (api?.storage?.local) {
+    await api.storage.local.set({ [STORAGE_KEYS.COLLECTIONS]: collections });
+  }
+  return folder;
+}
+
+/**
+ * Check whether a URL is already bookmarked in any local VertiMark collection.
+ */
+export async function isUrlInLocalCollections(url) {
+  if (!url) return false;
+  const collections = await getLocalCollections();
+  function hasUrl(list) {
+    for (const item of list || []) {
+      if (item.type === "bookmark" && item.url === url) return true;
+      if (item.type === "folder" && hasUrl(item.children)) return true;
+    }
+    return false;
+  }
+  return collections.some((col) => hasUrl(col.children));
+}
+
 /**
  * Apply theme and density attributes to document.documentElement.
  */

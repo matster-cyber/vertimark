@@ -4,6 +4,19 @@ All notable changes to **VertiMark** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-30
+
+### Added
+- **In-extension Light / Dark mode switch**: Added a one-click Sun/Moon theme toggle directly in both the Toolbar Popup and Vertical Sidebar headers, synced live across popup, sidebar, and options.
+- **"Bookmark to VertiMark" (VertiMark-only bookmarking)**:
+  - Added a quick Bookmark button in the Popup and Sidebar headers that opens an inline drawer pre-filled with the active tab's title and URL.
+  - Saves bookmarks exclusively to VertiMark's local collections (`VertiMark Bookmarks` by default, or any local collection/folder, with optional inline subfolder creation) without modifying Firefox's built-in bookmarks.
+  - Highlights the bookmark icon automatically when visiting a page already saved in VertiMark.
+- Enabled right-click **"Bookmark Current Tab Here"** and **"New Subfolder..."** actions on folders inside local VertiMark collections.
+
+### Fixed
+- Added CSS `color-scheme: light` / `color-scheme: dark` rules so Firefox's native `<select>` dropdowns, scrollbars, and form controls match the selected theme properly.
+
 ## [1.0.1] - 2026-12-30
 
 ### Changed

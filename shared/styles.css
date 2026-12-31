@@ -1,6 +1,7 @@
 /* VertiMark — Firefox-native vertical bookmarks menu styles */
 
 :root {
+  color-scheme: light;
   --vm-bg: #ffffff;
   --vm-bg-elevated: #f9f9fb;
   --vm-bg-hover: #ededf0;
@@ -28,6 +29,7 @@
 
 @media (prefers-color-scheme: dark) {
   :root[data-theme="system"] {
+    color-scheme: dark;
     --vm-bg: #2b2a33;
     --vm-bg-elevated: #23222b;
     --vm-bg-hover: #3b3a45;
@@ -48,6 +50,7 @@
 }
 
 :root[data-theme="dark"] {
+  color-scheme: dark;
   --vm-bg: #2b2a33;
   --vm-bg-elevated: #23222b;
   --vm-bg-hover: #3b3a45;
@@ -163,6 +166,10 @@ body {
 
 .vm-icon-btn.is-active {
   background: var(--vm-bg-selected);
+  color: var(--vm-accent);
+}
+
+.vm-icon-btn.is-bookmarked {
   color: var(--vm-accent);
 }
 
@@ -624,4 +631,118 @@ body {
 
 .vm-toast.is-visible {
   opacity: 1;
+}
+
+/* Inline "Bookmark to VertiMark" drawer */
+.vm-bookmark-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-bottom: 1px solid var(--vm-border);
+  background: var(--vm-bg-elevated);
+  flex-shrink: 0;
+}
+
+.vm-bookmark-drawer[hidden] {
+  display: none;
+}
+
+.vm-drawer-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.vm-drawer-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--vm-text);
+}
+
+.vm-drawer-pill {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: var(--vm-bg-selected);
+  color: var(--vm-accent);
+}
+
+.vm-drawer-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.vm-drawer-field label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--vm-text-muted);
+}
+
+.vm-drawer-input,
+.vm-drawer-select {
+  width: 100%;
+  height: 27px;
+  padding: 0 7px;
+  border: 1px solid var(--vm-border);
+  border-radius: var(--vm-radius);
+  background: var(--vm-bg);
+  color: var(--vm-text);
+  font-family: inherit;
+  font-size: 12px;
+  outline: none;
+}
+
+.vm-drawer-input:focus,
+.vm-drawer-select:focus {
+  border-color: var(--vm-accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--vm-accent) 22%, transparent);
+}
+
+.vm-drawer-row {
+  display: flex;
+  gap: 6px;
+}
+
+.vm-drawer-row > * {
+  flex: 1;
+  min-width: 0;
+}
+
+.vm-drawer-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.vm-btn-sm {
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--vm-border);
+  border-radius: var(--vm-radius);
+  background: var(--vm-bg);
+  color: var(--vm-text);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.vm-btn-sm:hover {
+  background: var(--vm-bg-hover);
+}
+
+.vm-btn-primary {
+  border-color: var(--vm-accent);
+  background: var(--vm-accent);
+  color: var(--vm-accent-text);
+}
+
+.vm-btn-primary:hover {
+  background: var(--vm-accent-hover);
 }

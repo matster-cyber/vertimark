@@ -9,10 +9,18 @@ import {
 } from "../shared/bookmarks-service.js";
 import { countTreeStats } from "../shared/importer.js";
 import { VerticalMenuController } from "../shared/menu-renderer.js";
+import {
+  renderThemeToggleButton,
+  bindThemeToggle,
+  QuickBookmarkController,
+} from "../shared/quick-bookmark.js";
 
 const api = typeof browser !== "undefined" ? browser : typeof chrome !== "undefined" ? chrome : null;
 
 const sourceSelect = document.getElementById("sourceSelect");
+const bookmarkPageBtn = document.getElementById("bookmarkPageBtn");
+const themeToggleBtn = document.getElementById("themeToggleBtn");
+const bookmarkDrawer = document.getElementById("bookmarkDrawer");
 const modeFlyoutBtn = document.getElementById("modeFlyoutBtn");
 const modeDrillBtn = document.getElementById("modeDrillBtn");
 const modeTreeBtn = document.getElementById("modeTreeBtn");
@@ -38,6 +46,7 @@ importBtn.appendChild(document.createTextNode("Import / Export"));
 
 let settings = null;
 let menu = null;
+let quickBookmark = null;
 
 function updateModeButtons(activeMode) {
   modeFlyoutBtn.classList.toggle("is-active", activeMode === "flyout");
@@ -47,7 +56,7 @@ function updateModeButtons(activeMode) {
 
 function resizePopupForColumns(columnCount) {
   const colWidth = 260;
-  const targetWidth = Math.min(790, Math.max(270, columnCount * colWidth + 10));
+  const targetWidth = Math.min(790, Math.max(310, columnCount * colWidth + 10));
   document.documentElement.style.width = `${targetWidth}px`;
   document.body.style.width = `${targetWidth}px`;
 }
@@ -75,6 +84,7 @@ async function populateSources() {
 async function refresh() {
   settings = await getSettings();
   applyAppearance(settings);
+  renderThemeToggleButton(themeToggleBtn, settings);
   await populateSources();
 
   const active = await loadActiveBookmarks(settings);
@@ -85,6 +95,7 @@ async function refresh() {
   menu.setMode(settings.popupMode || "flyout");
   updateModeButtons(menu.mode);
   menu.setData(active.items, active);
+  if (quickBookmark) await quickBookmark.updateIndicator();
 }
 
 async function setPopupMode(mode) {
@@ -107,6 +118,24 @@ async function init() {
     onDataMutated: () => refresh(),
   });
   await menu.init();
+
+  quickBookmark = new QuickBookmarkController({
+    triggerBtn: bookmarkPageBtn,
+    drawerEl: bookmarkDrawer,
+    getSettings: () => settings,
+    onSaved: () => refresh(),
+    showToast: (msg) => menu.showToast(msg),
+  });
+
+  bindThemeToggle(
+    themeToggleBtn,
+    () => settings,
+    (updated) => {
+      settings = updated;
+      menu.setSettings(updated);
+    }
+  );
+
   await refresh();
 
   sourceSelect.addEventListener("change", async () => {

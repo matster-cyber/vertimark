@@ -7,6 +7,7 @@ import {
   saveLocalCollection,
   deleteLocalCollection,
   importTreeIntoBrowser,
+  subscribeToChanges,
   applyAppearance,
 } from "../shared/bookmarks-service.js";
 import {
@@ -303,6 +304,15 @@ async function init() {
   ]) {
     el.addEventListener("change", saveCurrentSettings);
   }
+
+  subscribeToChanges(async () => {
+    const latest = await getSettings();
+    applyAppearance(latest);
+    themeSelect.value = latest.theme;
+    popupModeSelect.value = latest.popupMode;
+    sidebarModeSelect.value = latest.sidebarMode;
+    await renderCollections();
+  });
 }
 
 init();
