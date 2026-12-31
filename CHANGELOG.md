@@ -4,6 +4,13 @@ All notable changes to **VertiMark** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.0] - 2026-12-31
+
+### Added
+- **Inline Rename for Bookmarks & Folders**:
+  - Right-click any bookmark or folder (in either Firefox Bookmarks or local VertiMark collections) and select **Rename Bookmark** / **Rename Folder**, or press **`F2`** while an item is focused.
+  - Renames inline right inside the menu item (`Enter` or click away to save, `Escape` to cancel) without closing the Firefox toolbar popup.
+
 ## [1.3.1] - 2026-12-31
 
 ### Changed

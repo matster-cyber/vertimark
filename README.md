@@ -25,7 +25,7 @@
   - Zero build step and zero third-party dependencies.
 - **Keyboard Navigation & Context Menu**
   - `ArrowUp` / `ArrowDown` to navigate, `ArrowRight` / `Enter` to open submenus or bookmarks, `ArrowLeft` / `Escape` to close submenus, `/` to focus search.
-  - Left-click to open, Middle-click or `Ctrl+Click` to open in background tab, `Shift+Click` for new window, and Right-click for context actions (including **Open All in Tabs** and **Bookmark Current Tab Here**).
+  - Left-click to open, Middle-click or `Ctrl+Click` to open in background tab, `Shift+Click` for new window, and Right-click for context actions (including **Open All in Tabs**, **Bookmark Current Tab Here**, **Rename**, and **Delete**).
 
 ## Installation in Firefox
 
@@ -50,6 +50,7 @@ A ready-to-install archive can be packaged in `dist/vertimark-<version>.xpi`.
 | `ArrowUp` / `ArrowDown` | Move through vertical menu items |
 | `ArrowRight` / `Enter` | Open folder submenu or launch bookmark |
 | `ArrowLeft` / `Escape` | Close current submenu / go back |
+| `F2` | Inline rename focused bookmark or folder |
 
 ## Version History
 

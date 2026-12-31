@@ -13,6 +13,8 @@ import {
   openAllInFolder,
   bookmarkCurrentTab,
   createBrowserSubfolder,
+  renameBrowserNode,
+  renameItemInLocalCollection,
   deleteBrowserNode,
   deleteItemFromLocalCollection,
   getActiveTabInfo,
@@ -629,13 +631,14 @@ export class VerticalMenuController {
       btn.appendChild(createSvgIcon("chevronRight", "vm-icon vm-icon-chevron"));
 
       btn.addEventListener("click", (e) => {
+        if (btn.dataset.renaming === "true") return;
         e.preventDefault();
         if (opts.onFolderActivate) opts.onFolderActivate(item);
       });
 
       btn.addEventListener("contextmenu", (e) => {
         e.preventDefault();
-        this._openContextMenu(e.clientX, e.clientY, item);
+        this._openContextMenu(e.clientX, e.clientY, item, btn);
       });
 
       return btn;
@@ -663,11 +666,13 @@ export class VerticalMenuController {
     btn.appendChild(textWrap);
 
     btn.addEventListener("click", (e) => {
+      if (btn.dataset.renaming === "true") return;
       e.preventDefault();
       this._handleOpenBookmark(item.url, e);
     });
 
     btn.addEventListener("auxclick", (e) => {
+      if (btn.dataset.renaming === "true") return;
       if (e.button === 1) {
         e.preventDefault();
         this._handleOpenBookmark(item.url, { ctrlKey: true });
@@ -676,7 +681,7 @@ export class VerticalMenuController {
 
     btn.addEventListener("contextmenu", (e) => {
       e.preventDefault();
-      this._openContextMenu(e.clientX, e.clientY, item);
+      this._openContextMenu(e.clientX, e.clientY, item, btn);
     });
 
     return btn;
@@ -704,9 +709,99 @@ export class VerticalMenuController {
   }
 
   /* ==========================
-   * CONTEXT MENU
+   * CONTEXT MENU & INLINE RENAME
    * ========================== */
-  _openContextMenu(x, y, item) {
+  _isProtectedRootId(id) {
+    return new Set([
+      "root________",
+      "menu________",
+      "toolbar_____",
+      "unfiled_____",
+      "mobile______",
+    ]).has(id);
+  }
+
+  _findNodeById(list, id) {
+    for (const node of list || []) {
+      if (node.id === id) return node;
+      if (node.type === "folder") {
+        const found = this._findNodeById(node.children, id);
+        if (found) return found;
+      }
+    }
+    return null;
+  }
+
+  _startInlineRename(item, itemBtn) {
+    if (!item || !itemBtn || this._isProtectedRootId(item.id)) return;
+    if (itemBtn.dataset.renaming === "true") return;
+
+    const titleSpan = itemBtn.querySelector(".vm-item-title");
+    if (!titleSpan) return;
+
+    itemBtn.dataset.renaming = "true";
+    const originalTitle = item.title || "";
+
+    const input = document.createElement("input");
+    input.type = "text";
+    input.className = "vm-inline-rename";
+    input.value = originalTitle;
+    input.setAttribute("aria-label", `Rename ${item.type}`);
+
+    titleSpan.replaceWith(input);
+
+    let finished = false;
+    const finish = async (shouldSave) => {
+      if (finished) return;
+      finished = true;
+      delete itemBtn.dataset.renaming;
+
+      const nextTitle = input.value.trim();
+      const restored = document.createElement("span");
+      restored.className = "vm-item-title";
+      restored.textContent = shouldSave && nextTitle ? nextTitle : originalTitle;
+      input.replaceWith(restored);
+
+      if (shouldSave && nextTitle && nextTitle !== originalTitle) {
+        try {
+          if (this.sourceMeta.isBrowserSource) {
+            await renameBrowserNode(item.id, nextTitle);
+          } else if (this.sourceMeta.collectionId) {
+            await renameItemInLocalCollection(this.sourceMeta.collectionId, item.id, nextTitle);
+          }
+          item.title = nextTitle;
+          this.showToast("Renamed");
+          if (this.onDataMutated) this.onDataMutated();
+        } catch (err) {
+          restored.textContent = originalTitle;
+          this.showToast(err?.message || "Could not rename");
+        }
+      }
+      itemBtn.focus();
+    };
+
+    input.addEventListener("click", (e) => e.stopPropagation());
+    input.addEventListener("mousedown", (e) => e.stopPropagation());
+    input.addEventListener("keyup", (e) => e.stopPropagation());
+    input.addEventListener("keydown", (e) => {
+      e.stopPropagation();
+      if (e.key === "Enter") {
+        e.preventDefault();
+        finish(true);
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        finish(false);
+      }
+    });
+    input.addEventListener("blur", () => finish(true));
+
+    requestAnimationFrame(() => {
+      input.focus();
+      input.select();
+    });
+  }
+
+  _openContextMenu(x, y, item, itemBtn = null) {
     this._closeContextMenu();
 
     const menu = document.createElement("div");
@@ -806,23 +901,28 @@ export class VerticalMenuController {
       }
     }
 
-    // Delete action (prevent deleting Firefox built-in root containers)
-    const protectedIds = new Set(["root________", "menu________", "toolbar_____", "unfiled_____", "mobile______"]);
-    if (!protectedIds.has(item.id)) {
+    // Rename & Delete actions (prevent modifying Firefox built-in root containers)
+    if (!this._isProtectedRootId(item.id)) {
       if (actions.length > 0) actions.push({ separator: true });
-      actions.push({
-        label: item.type === "folder" ? "Delete Folder" : "Delete Bookmark",
-        danger: true,
-        onClick: async () => {
-          if (this.sourceMeta.isBrowserSource) {
-            await deleteBrowserNode(item);
-          } else if (this.sourceMeta.collectionId) {
-            await deleteItemFromLocalCollection(this.sourceMeta.collectionId, item.id);
-          }
-          this.showToast("Deleted");
-          if (this.onDataMutated) this.onDataMutated();
+      actions.push(
+        {
+          label: item.type === "folder" ? "Rename Folder" : "Rename Bookmark",
+          onClick: () => this._startInlineRename(item, itemBtn),
         },
-      });
+        {
+          label: item.type === "folder" ? "Delete Folder" : "Delete Bookmark",
+          danger: true,
+          onClick: async () => {
+            if (this.sourceMeta.isBrowserSource) {
+              await deleteBrowserNode(item);
+            } else if (this.sourceMeta.collectionId) {
+              await deleteItemFromLocalCollection(this.sourceMeta.collectionId, item.id);
+            }
+            this.showToast("Deleted");
+            if (this.onDataMutated) this.onDataMutated();
+          },
+        }
+      );
     }
 
     for (const act of actions) {
@@ -921,6 +1021,15 @@ export class VerticalMenuController {
 
     const activeEl = document.activeElement;
     const isMenuItem = activeEl && activeEl.classList.contains("vm-item");
+
+    if (e.key === "F2" && isMenuItem && activeEl.dataset.nodeId) {
+      const node = this._findNodeById(this.rootItems, activeEl.dataset.nodeId);
+      if (node && !this._isProtectedRootId(node.id)) {
+        e.preventDefault();
+        this._startInlineRename(node, activeEl);
+      }
+      return;
+    }
 
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       const col = isMenuItem

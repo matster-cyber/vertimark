@@ -527,6 +527,20 @@ body {
   white-space: nowrap;
 }
 
+.vm-inline-rename {
+  width: 100%;
+  height: 22px;
+  padding: 0 5px;
+  border: 1px solid var(--vm-accent);
+  border-radius: 4px;
+  background: var(--vm-bg);
+  color: var(--vm-text);
+  font-family: inherit;
+  font-size: var(--vm-font-size);
+  outline: none;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--vm-accent) 22%, transparent);
+}
+
 .vm-item-meta {
   font-size: 11px;
   color: var(--vm-text-subtle);

@@ -219,6 +219,34 @@ export async function deleteItemFromLocalCollection(collectionId, itemId) {
 }
 
 /**
+ * Rename a bookmark or folder inside a local VertiMark collection recursively.
+ */
+export async function renameItemInLocalCollection(collectionId, itemId, newTitle) {
+  const cleanTitle = (newTitle || "").trim();
+  if (!cleanTitle) return;
+  const collections = await getLocalCollections();
+  const col = collections.find((c) => c.id === collectionId);
+  if (!col) return;
+
+  function renameIn(list) {
+    for (const item of list || []) {
+      if (item.id === itemId) {
+        item.title = cleanTitle;
+        return true;
+      }
+      if (item.type === "folder" && renameIn(item.children)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  if (renameIn(col.children) && api?.storage?.local) {
+    await api.storage.local.set({ [STORAGE_KEYS.COLLECTIONS]: collections });
+  }
+}
+
+/**
  * Import a normalized bookmark tree directly into Firefox's native bookmarks.
  */
 export async function importTreeIntoBrowser(tree, parentFolderId = "unfiled_____") {
@@ -371,6 +399,15 @@ export async function createBrowserSubfolder(parentFolderId, title) {
     parentId: parentFolderId,
     title: title || "New Folder",
   });
+}
+
+/**
+ * Rename a Firefox bookmark or folder.
+ */
+export async function renameBrowserNode(nodeId, newTitle) {
+  const cleanTitle = (newTitle || "").trim();
+  if (!api?.bookmarks?.update || !cleanTitle) return null;
+  return api.bookmarks.update(nodeId, { title: cleanTitle });
 }
 
 /**
