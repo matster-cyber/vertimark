@@ -18,6 +18,7 @@ import {
 const api = typeof browser !== "undefined" ? browser : typeof chrome !== "undefined" ? chrome : null;
 
 const sourceSelect = document.getElementById("sourceSelect");
+const addItemBtn = document.getElementById("addItemBtn");
 const bookmarkPageBtn = document.getElementById("bookmarkPageBtn");
 const themeToggleBtn = document.getElementById("themeToggleBtn");
 const bookmarkDrawer = document.getElementById("bookmarkDrawer");
@@ -56,7 +57,7 @@ function updateModeButtons(activeMode) {
 
 function resizePopupForColumns(columnCount) {
   const colWidth = 260;
-  const targetWidth = Math.min(790, Math.max(310, columnCount * colWidth + 10));
+  const targetWidth = Math.min(790, Math.max(340, columnCount * colWidth + 10));
   document.documentElement.style.width = `${targetWidth}px`;
   document.body.style.width = `${targetWidth}px`;
 }
@@ -121,6 +122,7 @@ async function init() {
 
   quickBookmark = new QuickBookmarkController({
     triggerBtn: bookmarkPageBtn,
+    addBtn: addItemBtn,
     drawerEl: bookmarkDrawer,
     getSettings: () => settings,
     onSaved: () => refresh(),

@@ -18,6 +18,7 @@ import {
 const api = typeof browser !== "undefined" ? browser : typeof chrome !== "undefined" ? chrome : null;
 
 const sourceSelect = document.getElementById("sourceSelect");
+const addItemBtn = document.getElementById("addItemBtn");
 const bookmarkPageBtn = document.getElementById("bookmarkPageBtn");
 const themeToggleBtn = document.getElementById("themeToggleBtn");
 const bookmarkDrawer = document.getElementById("bookmarkDrawer");
@@ -106,6 +107,7 @@ async function init() {
 
   quickBookmark = new QuickBookmarkController({
     triggerBtn: bookmarkPageBtn,
+    addBtn: addItemBtn,
     drawerEl: bookmarkDrawer,
     getSettings: () => settings,
     onSaved: () => refresh(),

@@ -4,6 +4,16 @@ All notable changes to **VertiMark** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-12-31
+
+### Added
+- **`+` Add Website or Folder button**: Added a `+` button in both the Toolbar Popup and Vertical Sidebar headers to manually create a new website bookmark or folder anywhere in Firefox Bookmarks or a local VertiMark collection.
+- **"Add to VertiMark only" checkbox**: Both the **Add to Bookmarks** drawer and the **`+` Add Website or Folder** drawer now include an **Add to VertiMark only** checkbox. When unchecked, items are saved to Firefox Bookmarks (with a full Firefox folder picker); when checked, items are saved exclusively to VertiMark's local storage.
+
+### Changed
+- Renamed the quick-bookmark action from "Bookmark to VertiMark" to **Add to Bookmarks** with the opt-in **Add to VertiMark only** checkbox.
+- Bookmark indicator icon now reflects whether the current page is saved in either Firefox Bookmarks or VertiMark.
+
 ## [1.1.1] - 2026-12-31
 
 ### Fixed

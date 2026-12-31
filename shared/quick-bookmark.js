@@ -1,7 +1,9 @@
 /**
  * Shared UI controllers for:
  *  1. One-click Light/Dark Theme toggle button inside popup & sidebar
- *  2. Inline "Bookmark to VertiMark" drawer (saves current page to VertiMark-only local storage)
+ *  2. Unified inline drawer supporting:
+ *     - "Add to Bookmarks" (current tab, with "Add to VertiMark only" checkbox)
+ *     - "+" Add Website or Folder (manual website or new folder, with "Add to VertiMark only" checkbox)
  */
 
 import { createSvgIcon } from "./icons.js";
@@ -12,8 +14,12 @@ import {
   getLocalCollections,
   ensureDefaultVertiMarkCollection,
   listCollectionFolders,
+  listBrowserFolders,
   addBookmarkToLocalCollection,
-  isUrlInLocalCollections,
+  createSubfolderInLocalCollection,
+  addBookmarkToBrowser,
+  addFolderToBrowser,
+  isUrlBookmarkedAnywhere,
   saveSettings,
   DEFAULT_LOCAL_COLLECTION_ID,
 } from "./bookmarks-service.js";
@@ -47,94 +53,147 @@ export function bindThemeToggle(btn, getCurrentSettings, onUpdated) {
 }
 
 /**
- * Controller for the inline "Bookmark to VertiMark" drawer.
+ * Unified controller for:
+ *  - bookmarkBtn ("Add to Bookmarks" — current page)
+ *  - addBtn ("+" — add a new website or folder)
  */
 export class QuickBookmarkController {
-  constructor({ triggerBtn, drawerEl, getSettings, onSaved, showToast }) {
+  constructor({ triggerBtn, addBtn, drawerEl, getSettings, onSaved, showToast }) {
     this.triggerBtn = triggerBtn;
+    this.addBtn = addBtn || null;
     this.drawerEl = drawerEl;
     this.getSettings = getSettings;
     this.onSaved = onSaved;
     this.showToast = showToast;
 
     this.isOpen = false;
+    this.drawerMode = "bookmark"; // "bookmark" (current page) | "create" (+ button)
+    this.createKind = "website";  // "website" | "folder"
     this.collections = [];
+    this.browserFolders = [];
 
     this._buildDrawerDom();
-    this.triggerBtn.addEventListener("click", () => this.toggle());
+
+    this.triggerBtn.addEventListener("click", () => {
+      if (this.isOpen && this.drawerMode === "bookmark") {
+        this.close();
+      } else {
+        this.open("bookmark");
+      }
+    });
+
+    if (this.addBtn) {
+      this.addBtn.innerHTML = "";
+      this.addBtn.appendChild(createSvgIcon("plus", "vm-icon"));
+      this.addBtn.addEventListener("click", () => {
+        if (this.isOpen && this.drawerMode === "create") {
+          this.close();
+        } else {
+          this.open("create");
+        }
+      });
+    }
   }
 
   _buildDrawerDom() {
     this.drawerEl.innerHTML = "";
     this.drawerEl.hidden = true;
 
+    // Header
     const header = document.createElement("div");
     header.className = "vm-drawer-header";
 
-    const title = document.createElement("span");
-    title.className = "vm-drawer-title";
-    title.textContent = "Bookmark to VertiMark";
+    this.headerTitleEl = document.createElement("span");
+    this.headerTitleEl.className = "vm-drawer-title";
+    this.headerTitleEl.textContent = "Add to Bookmarks";
 
-    const pill = document.createElement("span");
-    pill.className = "vm-drawer-pill";
-    pill.textContent = "VertiMark Only";
+    this.headerPillEl = document.createElement("span");
+    this.headerPillEl.className = "vm-drawer-pill";
+    this.headerPillEl.textContent = "Firefox Bookmarks";
 
-    header.append(title, pill);
+    header.append(this.headerTitleEl, this.headerPillEl);
 
-    // Title field
-    const titleField = document.createElement("div");
-    titleField.className = "vm-drawer-field";
-    const titleLabel = document.createElement("label");
-    titleLabel.textContent = "Title";
+    // Website / Folder toggle (shown in "+" create mode)
+    this.kindToggleWrap = document.createElement("div");
+    this.kindToggleWrap.className = "vm-segmented";
+
+    this.kindWebsiteBtn = document.createElement("button");
+    this.kindWebsiteBtn.type = "button";
+    this.kindWebsiteBtn.className = "vm-seg-btn is-active";
+    this.kindWebsiteBtn.textContent = "Website";
+
+    this.kindFolderBtn = document.createElement("button");
+    this.kindFolderBtn.type = "button";
+    this.kindFolderBtn.className = "vm-seg-btn";
+    this.kindFolderBtn.textContent = "Folder";
+
+    this.kindWebsiteBtn.addEventListener("click", () => this._setCreateKind("website"));
+    this.kindFolderBtn.addEventListener("click", () => this._setCreateKind("folder"));
+    this.kindToggleWrap.append(this.kindWebsiteBtn, this.kindFolderBtn);
+
+    // Title / Folder Name field
+    this.titleField = document.createElement("div");
+    this.titleField.className = "vm-drawer-field";
+    this.titleLabel = document.createElement("label");
+    this.titleLabel.textContent = "Title";
     this.titleInput = document.createElement("input");
     this.titleInput.type = "text";
     this.titleInput.className = "vm-drawer-input";
     this.titleInput.placeholder = "Page title";
-    titleField.append(titleLabel, this.titleInput);
+    this.titleField.append(this.titleLabel, this.titleInput);
 
     // URL field
-    const urlField = document.createElement("div");
-    urlField.className = "vm-drawer-field";
+    this.urlField = document.createElement("div");
+    this.urlField.className = "vm-drawer-field";
     const urlLabel = document.createElement("label");
     urlLabel.textContent = "URL";
     this.urlInput = document.createElement("input");
     this.urlInput.type = "url";
     this.urlInput.className = "vm-drawer-input";
-    this.urlInput.placeholder = "https://...";
-    urlField.append(urlLabel, this.urlInput);
+    this.urlInput.placeholder = "https://example.com";
+    this.urlField.append(urlLabel, this.urlInput);
 
-    // Collection + Folder pickers
-    const row = document.createElement("div");
-    row.className = "vm-drawer-row";
+    // "Add to VertiMark only" checkbox
+    const chkLabel = document.createElement("label");
+    chkLabel.className = "vm-drawer-checkbox";
+    this.vertiMarkOnlyChk = document.createElement("input");
+    this.vertiMarkOnlyChk.type = "checkbox";
+    const chkText = document.createElement("span");
+    chkText.textContent = "Add to VertiMark only";
+    chkLabel.append(this.vertiMarkOnlyChk, chkText);
 
-    const colField = document.createElement("div");
-    colField.className = "vm-drawer-field";
+    // Destination pickers row
+    const destRow = document.createElement("div");
+    destRow.className = "vm-drawer-row";
+
+    this.colField = document.createElement("div");
+    this.colField.className = "vm-drawer-field";
     const colLabel = document.createElement("label");
     colLabel.textContent = "Collection";
     this.colSelect = document.createElement("select");
     this.colSelect.className = "vm-drawer-select";
-    colField.append(colLabel, this.colSelect);
+    this.colField.append(colLabel, this.colSelect);
 
-    const folderField = document.createElement("div");
-    folderField.className = "vm-drawer-field";
-    const folderLabel = document.createElement("label");
-    folderLabel.textContent = "Folder";
+    this.folderField = document.createElement("div");
+    this.folderField.className = "vm-drawer-field";
+    this.folderLabel = document.createElement("label");
+    this.folderLabel.textContent = "Folder";
     this.folderSelect = document.createElement("select");
     this.folderSelect.className = "vm-drawer-select";
-    folderField.append(folderLabel, this.folderSelect);
+    this.folderField.append(this.folderLabel, this.folderSelect);
 
-    row.append(colField, folderField);
+    destRow.append(this.colField, this.folderField);
 
-    // Optional new subfolder field
-    const newFolderField = document.createElement("div");
-    newFolderField.className = "vm-drawer-field";
+    // Optional new subfolder (for Website mode)
+    this.newFolderField = document.createElement("div");
+    this.newFolderField.className = "vm-drawer-field";
     const newFolderLabel = document.createElement("label");
     newFolderLabel.textContent = "New Subfolder (optional)";
     this.newFolderInput = document.createElement("input");
     this.newFolderInput.type = "text";
     this.newFolderInput.className = "vm-drawer-input";
     this.newFolderInput.placeholder = "Leave blank to save in selected folder";
-    newFolderField.append(newFolderLabel, this.newFolderInput);
+    this.newFolderField.append(newFolderLabel, this.newFolderInput);
 
     // Actions
     const actions = document.createElement("div");
@@ -149,14 +208,14 @@ export class QuickBookmarkController {
     this.saveBtn = document.createElement("button");
     this.saveBtn.type = "button";
     this.saveBtn.className = "vm-btn-sm vm-btn-primary";
-    this.saveBtn.textContent = "Save to VertiMark";
+    this.saveBtn.textContent = "Add Bookmark";
     this.saveBtn.addEventListener("click", () => this.save());
 
     actions.append(cancelBtn, this.saveBtn);
 
+    this.vertiMarkOnlyChk.addEventListener("change", () => this._syncDestinationUi());
     this.colSelect.addEventListener("change", () => this._populateFolders());
 
-    // Enter key submits from inputs
     for (const input of [this.titleInput, this.urlInput, this.newFolderInput]) {
       input.addEventListener("keydown", (e) => {
         if (e.key === "Enter") {
@@ -169,37 +228,72 @@ export class QuickBookmarkController {
       });
     }
 
-    this.drawerEl.append(header, titleField, urlField, row, newFolderField, actions);
+    this.drawerEl.append(
+      header,
+      this.kindToggleWrap,
+      this.titleField,
+      this.urlField,
+      chkLabel,
+      destRow,
+      this.newFolderField,
+      actions
+    );
   }
 
   async updateIndicator() {
     const tab = await getActiveTabInfo();
-    const saved = tab ? await isUrlInLocalCollections(tab.url) : false;
+    const saved = tab ? await isUrlBookmarkedAnywhere(tab.url) : false;
     this.triggerBtn.innerHTML = "";
     this.triggerBtn.appendChild(createSvgIcon(saved ? "bookmarkSaved" : "bookmarkAdd", "vm-icon"));
     this.triggerBtn.classList.toggle("is-bookmarked", saved);
     this.triggerBtn.title = saved
-      ? "Saved in VertiMark — click to add again or organize"
-      : "Bookmark current page to VertiMark only";
+      ? "Bookmarked — click to add to Bookmarks or VertiMark"
+      : "Add to Bookmarks";
   }
 
-  async toggle() {
-    if (this.isOpen) {
-      this.close();
+  _setCreateKind(kind) {
+    this.createKind = kind;
+    this.kindWebsiteBtn.classList.toggle("is-active", kind === "website");
+    this.kindFolderBtn.classList.toggle("is-active", kind === "folder");
+
+    const isFolder = this.drawerMode === "create" && kind === "folder";
+    this.titleLabel.textContent = isFolder ? "Folder Name" : "Title";
+    this.titleInput.placeholder = isFolder ? "New folder name" : "Website title";
+    this.urlField.hidden = isFolder;
+    this.newFolderField.hidden = isFolder;
+    this.folderLabel.textContent = isFolder ? "Parent Folder" : "Folder";
+    this._updateSaveLabel();
+  }
+
+  _updateSaveLabel() {
+    const isFolder = this.drawerMode === "create" && this.createKind === "folder";
+    const localOnly = this.vertiMarkOnlyChk.checked;
+    this.headerPillEl.textContent = localOnly ? "VertiMark Only" : "Firefox Bookmarks";
+    if (isFolder) {
+      this.saveBtn.textContent = localOnly ? "Add Folder to VertiMark" : "Add Folder";
     } else {
-      await this.open();
+      this.saveBtn.textContent = localOnly ? "Add to VertiMark" : "Add Bookmark";
     }
   }
 
-  async open() {
-    const tab = await getActiveTabInfo();
-    this.titleInput.value = tab?.title || "";
-    this.urlInput.value = tab?.url || "";
+  async open(mode = "bookmark") {
+    this.drawerMode = mode;
+    this.createKind = "website";
     this.newFolderInput.value = "";
 
+    const settings = this.getSettings();
+    const activeSource = settings?.activeSource || "browser";
+    const viewingLocal = activeSource.startsWith("collection:");
+
+    // Pre-check "Add to VertiMark only" if currently viewing a local VertiMark collection
+    this.vertiMarkOnlyChk.checked = viewingLocal;
+
+    // Load both Firefox folders and local VertiMark collections
     await ensureDefaultVertiMarkCollection();
     this.collections = await getLocalCollections();
+    this.browserFolders = await listBrowserFolders();
 
+    // Populate collection select
     this.colSelect.innerHTML = "";
     for (const col of this.collections) {
       const opt = document.createElement("option");
@@ -208,10 +302,7 @@ export class QuickBookmarkController {
       this.colSelect.appendChild(opt);
     }
 
-    // Default to currently viewed local collection, or VertiMark Bookmarks
-    const settings = this.getSettings();
-    const activeSource = settings?.activeSource || "";
-    if (activeSource.startsWith("collection:")) {
+    if (viewingLocal) {
       const activeId = activeSource.slice("collection:".length);
       if (this.collections.some((c) => c.id === activeId)) {
         this.colSelect.value = activeId;
@@ -220,63 +311,138 @@ export class QuickBookmarkController {
       this.colSelect.value = DEFAULT_LOCAL_COLLECTION_ID;
     }
 
-    this._populateFolders();
+    if (mode === "bookmark") {
+      this.headerTitleEl.textContent = "Add to Bookmarks";
+      this.kindToggleWrap.hidden = true;
+      const tab = await getActiveTabInfo();
+      this.titleInput.value = tab?.title || "";
+      this.urlInput.value = tab?.url || "";
+    } else {
+      this.headerTitleEl.textContent = "Add New Item";
+      this.kindToggleWrap.hidden = false;
+      this.titleInput.value = "";
+      this.urlInput.value = "";
+    }
+
+    this._setCreateKind("website");
+    this._syncDestinationUi();
 
     this.isOpen = true;
     this.drawerEl.hidden = false;
-    this.triggerBtn.classList.add("is-active");
+    this.triggerBtn.classList.toggle("is-active", mode === "bookmark");
+    if (this.addBtn) this.addBtn.classList.toggle("is-active", mode === "create");
+
     this.titleInput.focus();
-    this.titleInput.select();
+    if (mode === "bookmark") this.titleInput.select();
   }
 
   close() {
     this.isOpen = false;
     this.drawerEl.hidden = true;
     this.triggerBtn.classList.remove("is-active");
+    if (this.addBtn) this.addBtn.classList.remove("is-active");
+  }
+
+  _syncDestinationUi() {
+    const localOnly = this.vertiMarkOnlyChk.checked;
+    this.colField.hidden = !localOnly;
+    this._populateFolders();
+    this._updateSaveLabel();
   }
 
   _populateFolders() {
-    const col = this.collections.find((c) => c.id === this.colSelect.value);
-    const folders = listCollectionFolders(col);
     this.folderSelect.innerHTML = "";
-    for (const f of folders) {
-      const opt = document.createElement("option");
-      opt.value = f.id;
-      opt.textContent = f.label;
-      this.folderSelect.appendChild(opt);
+    if (this.vertiMarkOnlyChk.checked) {
+      const col = this.collections.find((c) => c.id === this.colSelect.value);
+      const folders = listCollectionFolders(col);
+      for (const f of folders) {
+        const opt = document.createElement("option");
+        opt.value = f.id;
+        opt.textContent = f.label;
+        this.folderSelect.appendChild(opt);
+      }
+    } else {
+      for (const f of this.browserFolders) {
+        const opt = document.createElement("option");
+        opt.value = f.id;
+        opt.textContent = f.label;
+        this.folderSelect.appendChild(opt);
+      }
+      const settings = this.getSettings();
+      const preferredRoot =
+        settings?.defaultRoot && settings.defaultRoot !== "all"
+          ? settings.defaultRoot
+          : "menu________";
+      if (this.browserFolders.some((f) => f.id === preferredRoot)) {
+        this.folderSelect.value = preferredRoot;
+      } else if (this.browserFolders.some((f) => f.id === "unfiled_____")) {
+        this.folderSelect.value = "unfiled_____";
+      }
     }
   }
 
   async save() {
-    const url = this.urlInput.value.trim();
-    const title = this.titleInput.value.trim() || url;
-    if (!url) {
-      this.urlInput.focus();
-      return;
+    const isFolder = this.drawerMode === "create" && this.createKind === "folder";
+    const localOnly = this.vertiMarkOnlyChk.checked;
+
+    const title = this.titleInput.value.trim();
+    const rawUrl = this.urlInput.value.trim();
+
+    if (isFolder) {
+      if (!title) {
+        this.titleInput.focus();
+        return;
+      }
+    } else {
+      if (!rawUrl) {
+        this.urlInput.focus();
+        return;
+      }
     }
+
+    const normalizedUrl = !isFolder && !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(rawUrl)
+      ? `https://${rawUrl}`
+      : rawUrl;
 
     this.saveBtn.disabled = true;
     try {
-      const { collection } = await addBookmarkToLocalCollection(this.colSelect.value, {
-        title,
-        url,
-        folderId: this.folderSelect.value,
-        newFolderName: this.newFolderInput.value,
-      });
-
-      // If user is currently viewing a local collection or just created VertiMark Bookmarks, keep UI fresh
-      const currentSettings = this.getSettings();
-      if (currentSettings?.activeSource === "browser") {
-        // Switch view to the VertiMark collection so the user immediately sees their saved bookmark
-        await saveSettings({ activeSource: `collection:${collection.id}` });
+      if (localOnly) {
+        const colId = this.colSelect.value || DEFAULT_LOCAL_COLLECTION_ID;
+        if (isFolder) {
+          await createSubfolderInLocalCollection(colId, this.folderSelect.value, title);
+          if (this.showToast) this.showToast("Folder added to VertiMark");
+        } else {
+          const { collection } = await addBookmarkToLocalCollection(colId, {
+            title: title || normalizedUrl,
+            url: normalizedUrl,
+            folderId: this.folderSelect.value,
+            newFolderName: this.newFolderInput.value,
+          });
+          if (this.showToast) this.showToast(`Saved to ${collection.title}`);
+        }
+        // Switch source to the target VertiMark collection so the new item is immediately visible
+        await saveSettings({ activeSource: `collection:${colId}` });
+      } else {
+        const parentFolderId = this.folderSelect.value || "unfiled_____";
+        if (isFolder) {
+          await addFolderToBrowser({ title, parentFolderId });
+          if (this.showToast) this.showToast("Folder added to Bookmarks");
+        } else {
+          await addBookmarkToBrowser({
+            title: title || normalizedUrl,
+            url: normalizedUrl,
+            parentFolderId,
+            newFolderName: this.newFolderInput.value,
+          });
+          if (this.showToast) this.showToast("Added to Bookmarks");
+        }
       }
 
       this.close();
       await this.updateIndicator();
-      if (this.showToast) this.showToast(`Saved to ${collection.title}`);
       if (this.onSaved) await this.onSaved();
     } catch (err) {
-      if (this.showToast) this.showToast(err.message || "Could not save bookmark");
+      if (this.showToast) this.showToast(err.message || "Could not save item");
     } finally {
       this.saveBtn.disabled = false;
     }

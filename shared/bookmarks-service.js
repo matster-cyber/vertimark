@@ -618,6 +618,94 @@ export async function isUrlInLocalCollections(url) {
 }
 
 /**
+ * Check whether a URL is bookmarked in Firefox or any local VertiMark collection.
+ */
+export async function isUrlBookmarkedAnywhere(url) {
+  if (!url) return false;
+  if (await isUrlInLocalCollections(url)) return true;
+  if (api?.bookmarks?.search) {
+    try {
+      const matches = await api.bookmarks.search({ url });
+      return Array.isArray(matches) && matches.length > 0;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+/**
+ * Flatten all Firefox bookmark folders for folder picker dropdowns.
+ */
+export async function listBrowserFolders() {
+  if (!api?.bookmarks?.getTree) return [];
+  const tree = await api.bookmarks.getTree();
+  const root = tree[0];
+  if (!root || !Array.isArray(root.children)) return [];
+
+  const result = [];
+  function walk(list, prefix) {
+    for (const node of list || []) {
+      if (!node.url && node.type !== "separator") {
+        const name = node.title || node.id;
+        const label = prefix ? `${prefix} › ${name}` : name;
+        result.push({ id: node.id, label });
+        if (Array.isArray(node.children)) {
+          walk(node.children, label);
+        }
+      }
+    }
+  }
+  walk(root.children, "");
+  return result;
+}
+
+/**
+ * Add a website bookmark (and optional new subfolder) into Firefox's built-in bookmarks.
+ */
+export async function addBookmarkToBrowser({ title, url, parentFolderId = "unfiled_____", newFolderName = "" }) {
+  if (!api?.bookmarks?.create) {
+    throw new Error("Firefox bookmarks API is not available.");
+  }
+  if (!url || !url.trim()) {
+    throw new Error("A valid URL is required.");
+  }
+
+  let targetParentId = parentFolderId || "unfiled_____";
+  const trimmedNewFolder = (newFolderName || "").trim();
+  if (trimmedNewFolder) {
+    const createdFolder = await api.bookmarks.create({
+      parentId: targetParentId,
+      title: trimmedNewFolder,
+    });
+    targetParentId = createdFolder.id;
+  }
+
+  return api.bookmarks.create({
+    parentId: targetParentId,
+    title: (title || url).trim(),
+    url: url.trim(),
+  });
+}
+
+/**
+ * Create a new folder inside Firefox's built-in bookmarks.
+ */
+export async function addFolderToBrowser({ title, parentFolderId = "unfiled_____" }) {
+  if (!api?.bookmarks?.create) {
+    throw new Error("Firefox bookmarks API is not available.");
+  }
+  const cleanTitle = (title || "").trim();
+  if (!cleanTitle) {
+    throw new Error("A folder name is required.");
+  }
+  return api.bookmarks.create({
+    parentId: parentFolderId || "unfiled_____",
+    title: cleanTitle,
+  });
+}
+
+/**
  * Apply theme and density attributes to document.documentElement.
  */
 export function applyAppearance(settings) {
