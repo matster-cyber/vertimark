@@ -1,0 +1,62 @@
+{
+  "manifest_version": 3,
+  "name": "VertiMark",
+  "version": "1.0.0",
+  "description": "Vertical bookmarks menu with nested folder submenus, live browser bookmarks, and local HTML/JSON import. Runs 100% locally.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "vertimark@local.addon",
+      "strict_min_version": "109.0"
+    }
+  },
+  "icons": {
+    "16": "icons/vertimark.svg",
+    "32": "icons/vertimark.svg",
+    "48": "icons/vertimark.svg",
+    "96": "icons/vertimark.svg",
+    "128": "icons/vertimark.svg"
+  },
+  "permissions": [
+    "bookmarks",
+    "storage",
+    "tabs"
+  ],
+  "content_security_policy": {
+    "extension_pages": "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'none';"
+  },
+  "action": {
+    "default_title": "VertiMark — Vertical Bookmarks",
+    "default_popup": "popup/popup.html",
+    "default_icon": {
+      "16": "icons/vertimark.svg",
+      "32": "icons/vertimark.svg"
+    }
+  },
+  "sidebar_action": {
+    "default_title": "VertiMark",
+    "default_panel": "sidebar/sidebar.html",
+    "default_icon": {
+      "16": "icons/vertimark.svg",
+      "32": "icons/vertimark.svg"
+    },
+    "open_at_install": true
+  },
+  "options_ui": {
+    "page": "options/options.html",
+    "open_in_tab": true
+  },
+  "commands": {
+    "_execute_sidebar_action": {
+      "suggested_key": {
+        "default": "Alt+Shift+V"
+      },
+      "description": "Toggle VertiMark vertical bookmarks sidebar"
+    },
+    "_execute_action": {
+      "suggested_key": {
+        "default": "Alt+Shift+B"
+      },
+      "description": "Open VertiMark vertical bookmarks menu popup"
+    }
+  }
+}

@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>VertiMark Local Test Suite &amp; Preview</title>
+  <link rel="stylesheet" href="../shared/styles.css">
+  <style>
+    body { padding: 20px; background: var(--vm-bg-elevated); }
+    .layout { display: grid; grid-template-columns: 1fr 560px; gap: 20px; max-width: 1120px; margin: 0 auto; }
+    .panel { background: var(--vm-bg); border: 1px solid var(--vm-border); border-radius: 10px; padding: 16px; }
+    .pass { color: #15803d; font-weight: 600; }
+    .fail { color: #c50042; font-weight: 600; }
+    ul { padding-left: 20px; line-height: 1.7; }
+    .preview-stage { height: 420px; border: 1px solid var(--vm-border); border-radius: 8px; overflow: hidden; display: flex; }
+    .preview-controls { display: flex; gap: 8px; margin-bottom: 10px; }
+    .preview-controls button { padding: 5px 10px; border: 1px solid var(--vm-border); border-radius: 6px; background: var(--vm-bg-elevated); color: var(--vm-text); cursor: pointer; }
+  </style>
+</head>
+<body>
+  <div class="layout">
+    <div class="panel">
+      <h2>VertiMark Unit Tests</h2>
+      <p id="summary">Running tests...</p>
+      <ul id="results"></ul>
+    </div>
+    <div class="panel">
+      <h2>Interactive Vertical Menu Preview</h2>
+      <div class="preview-controls">
+        <button id="btnFlyout" type="button">Flyout Submenus</button>
+        <button id="btnDrill" type="button">Drill-Down Submenus</button>
+        <button id="btnTree" type="button">Collapsible Tree</button>
+      </div>
+      <div id="previewStage" class="preview-stage"></div>
+    </div>
+  </div>
+
+  <script type="module">
+    import {
+      parseBookmarksHtml,
+      parseBookmarksJson,
+      exportToNetscapeHtml,
+      exportToJson,
+      countTreeStats,
+    } from "../shared/importer.js";
+    import { extractDomainInfo } from "../shared/icons.js";
+    import { VerticalMenuController } from "../shared/menu-renderer.js";
+
+    const resultsEl = document.getElementById("results");
+    const summaryEl = document.getElementById("summary");
+    let passed = 0;
+    let failed = 0;
+
+    function test(name, fn) {
+      const li = document.createElement("li");
+      try {
+        fn();
+        passed += 1;
+        li.innerHTML = `<span class="pass">PASS</span> — ${name}`;
+      } catch (err) {
+        failed += 1;
+        li.innerHTML = `<span class="fail">FAIL</span> — ${name}: ${err.message}`;
+      }
+      resultsEl.appendChild(li);
+    }
+
+    function assertEqual(actual, expected, label = "") {
+      if (actual !== expected) {
+        throw new Error(`${label} expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+      }
+    }
+
+    const SAMPLE_HTML = `<!DOCTYPE NETSCAPE-Bookmark-file-1>
+      <TITLE>Bookmarks</TITLE>
+      <H1>My Exported Bookmarks</H1>
+      <DL><p>
+        <DT><H3>Development</H3>
+        <DL><p>
+          <DT><A HREF="https://developer.mozilla.org/en-US/">MDN Web Docs</A>
+          <HR>
+          <DT><H3>Firefox</H3>
+          <DL><p>
+            <DT><A HREF="https://extensionworkshop.com/">Extension Workshop</A>
+          </DL><p>
+        </DL><p>
+        <DT><A HREF="https://www.mozilla.org/">Mozilla</A>
+      </DL><p>`;
+
+    test("Parses Netscape HTML nested folders, bookmarks, and separators", () => {
+      const tree = parseBookmarksHtml(SAMPLE_HTML);
+      assertEqual(tree.title, "My Exported Bookmarks", "root title");
+      assertEqual(tree.children.length, 2, "top-level count");
+      assertEqual(tree.children[0].type, "folder", "first item is folder");
+      assertEqual(tree.children[0].title, "Development", "folder title");
+      assertEqual(tree.children[0].children.length, 3, "folder children");
+      assertEqual(tree.children[0].children[1].type, "separator", "separator preserved");
+      assertEqual(tree.children[0].children[2].children[0].title, "Extension Workshop", "nested bookmark");
+      const stats = countTreeStats(tree.children);
+      assertEqual(stats.bookmarks, 3, "bookmark count");
+      assertEqual(stats.folders, 2, "folder count");
+    });
+
+    test("Round-trips Netscape HTML export and re-import", () => {
+      const tree = parseBookmarksHtml(SAMPLE_HTML);
+      const exported = exportToNetscapeHtml(tree.children, "Roundtrip");
+      const reparsed = parseBookmarksHtml(exported);
+      const stats = countTreeStats(reparsed.children);
+      assertEqual(reparsed.title, "Roundtrip", "roundtrip title");
+      assertEqual(stats.bookmarks, 3, "roundtrip bookmarks");
+      assertEqual(stats.folders, 2, "roundtrip folders");
+    });
+
+    test("Parses Firefox native JSON backup format", () => {
+      const fxJson = JSON.stringify({
+        title: "Root",
+        typeCode: 2,
+        children: [
+          {
+            title: "Toolbar",
+            typeCode: 2,
+            children: [
+              { title: "MDN", uri: "https://developer.mozilla.org/", typeCode: 1 },
+              { typeCode: 3 },
+              { title: "Smart Query", uri: "place:sort=8", typeCode: 1 },
+            ],
+          },
+        ],
+      });
+      const tree = parseBookmarksJson(fxJson);
+      assertEqual(tree.children[0].title, "Toolbar", "folder title");
+      assertEqual(tree.children[0].children.length, 2, "skips place: smart query");
+      assertEqual(tree.children[0].children[0].url, "https://developer.mozilla.org/", "uri normalized to url");
+      assertEqual(tree.children[0].children[1].type, "separator", "typeCode 3 normalized to separator");
+    });
+
+    test("Exports and re-parses VertiMark JSON", () => {
+      const tree = parseBookmarksHtml(SAMPLE_HTML);
+      const json = exportToJson(tree.children, "JSON Test");
+      const reparsed = parseBookmarksJson(json);
+      const stats = countTreeStats(reparsed.children);
+      assertEqual(stats.bookmarks, 3, "json bookmarks");
+      assertEqual(stats.folders, 2, "json folders");
+    });
+
+    test("Extracts local domain info and monograms without network", () => {
+      const info = extractDomainInfo("https://www.mozilla.org/en-US/");
+      assertEqual(info.host, "mozilla.org", "strips www.");
+      assertEqual(info.letter, "M", "monogram letter");
+    });
+
+    summaryEl.textContent = `Completed ${passed + failed} tests: ${passed} passed, ${failed} failed.`;
+
+    // Render interactive vertical menu preview
+    const sampleTree = parseBookmarksHtml(SAMPLE_HTML);
+    const previewMenu = new VerticalMenuController({
+      stageEl: document.getElementById("previewStage"),
+      surface: "popup",
+      mode: "flyout",
+      settings: { iconStyle: "monogram", hoverOpenDelay: 120 },
+    });
+    previewMenu.setData(sampleTree.children, { source: "preview", title: "Sample Bookmarks", isBrowserSource: false });
+
+    document.getElementById("btnFlyout").addEventListener("click", () => previewMenu.setMode("flyout"));
+    document.getElementById("btnDrill").addEventListener("click", () => previewMenu.setMode("drilldown"));
+    document.getElementById("btnTree").addEventListener("click", () => previewMenu.setMode("tree"));
+  </script>
+</body>
+</html>

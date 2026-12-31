@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>VertiMark — Import, Export &amp; Settings</title>
+  <link rel="stylesheet" href="../shared/styles.css">
+  <link rel="stylesheet" href="options.css">
+</head>
+<body>
+  <div class="opt-page">
+    <header class="opt-hero">
+      <img src="../icons/vertimark.svg" alt="VertiMark" class="opt-logo">
+      <div>
+        <h1>VertiMark</h1>
+        <p class="opt-subtitle">Vertical bookmarks menu with nested folder submenus · Runs 100% locally with zero network requests</p>
+      </div>
+    </header>
+
+    <div class="opt-grid">
+      <!-- Import Card -->
+      <section class="opt-card">
+        <h2>Import Bookmarks</h2>
+        <p class="opt-desc">Import a standard Netscape Bookmark HTML file (<code>bookmarks.html</code>) or a Firefox/generic JSON bookmark export.</p>
+
+        <label id="dropZone" class="opt-dropzone" for="fileInput">
+          <input id="fileInput" type="file" accept=".html,.htm,.json,text/html,application/json" hidden>
+          <span class="opt-drop-title">Drop a bookmarks.html or .json file here</span>
+          <span class="opt-drop-hint">or click to browse local files</span>
+        </label>
+
+        <div id="importPreview" class="opt-preview" hidden>
+          <div class="opt-preview-row">
+            <strong id="previewName"></strong>
+            <span id="previewStats" class="opt-badge"></span>
+          </div>
+
+          <div class="opt-field">
+            <label for="collectionTitleInput">Collection / Folder Name</label>
+            <input id="collectionTitleInput" type="text" class="opt-input" placeholder="Imported Bookmarks">
+          </div>
+
+          <div class="opt-field">
+            <label for="importTargetSelect">Import Destination</label>
+            <select id="importTargetSelect" class="opt-select">
+              <option value="local">Save as Local VertiMark Collection (keeps Firefox bookmarks untouched)</option>
+              <option value="browser">Import into Firefox Bookmarks</option>
+            </select>
+          </div>
+
+          <div id="browserParentField" class="opt-field" hidden>
+            <label for="browserParentSelect">Target Firefox Folder</label>
+            <select id="browserParentSelect" class="opt-select"></select>
+          </div>
+
+          <div class="opt-actions">
+            <button id="confirmImportBtn" type="button" class="opt-btn opt-btn-primary">Import Bookmarks</button>
+            <button id="cancelImportBtn" type="button" class="opt-btn">Cancel</button>
+          </div>
+        </div>
+
+        <div id="importStatus" class="opt-status" role="status" aria-live="polite"></div>
+      </section>
+
+      <!-- Local Collections & Export Card -->
+      <section class="opt-card">
+        <h2>Local Collections &amp; Export</h2>
+        <p class="opt-desc">Switch between your live Firefox bookmarks and any locally imported collections from the menu dropdown.</p>
+
+        <div id="collectionsList" class="opt-collections"></div>
+
+        <div class="opt-divider"></div>
+
+        <h3>Export Live Browser Bookmarks</h3>
+        <div class="opt-actions">
+          <button id="exportBrowserHtmlBtn" type="button" class="opt-btn">Export as HTML</button>
+          <button id="exportBrowserJsonBtn" type="button" class="opt-btn">Export as JSON</button>
+        </div>
+      </section>
+
+      <!-- Settings Card -->
+      <section class="opt-card opt-card-full">
+        <h2>Menu Preferences</h2>
+        <div class="opt-settings-grid">
+          <div class="opt-field">
+            <label for="popupModeSelect">Toolbar Popup Menu Style</label>
+            <select id="popupModeSelect" class="opt-select">
+              <option value="flyout">Cascading Flyout Submenus (Classic Browser Menu)</option>
+              <option value="drilldown">Drill-Down Submenus (Firefox AppMenu Style)</option>
+              <option value="tree">Collapsible Inline Tree</option>
+            </select>
+          </div>
+
+          <div class="opt-field">
+            <label for="sidebarModeSelect">Sidebar Menu Style</label>
+            <select id="sidebarModeSelect" class="opt-select">
+              <option value="drilldown">Drill-Down Submenus (Recommended for Sidebar)</option>
+              <option value="tree">Collapsible Inline Tree</option>
+            </select>
+          </div>
+
+          <div class="opt-field">
+            <label for="defaultRootSelect">Default Browser Bookmark Root</label>
+            <select id="defaultRootSelect" class="opt-select">
+              <option value="all">All Bookmark Folders</option>
+            </select>
+          </div>
+
+          <div class="opt-field">
+            <label for="themeSelect">Color Theme</label>
+            <select id="themeSelect" class="opt-select">
+              <option value="system">Match Firefox / System</option>
+              <option value="light">Light</option>
+              <option value="dark">Dark</option>
+            </select>
+          </div>
+
+          <div class="opt-field">
+            <label for="densitySelect">Menu Density</label>
+            <select id="densitySelect" class="opt-select">
+              <option value="comfortable">Comfortable</option>
+              <option value="compact">Compact</option>
+            </select>
+          </div>
+
+          <div class="opt-field">
+            <label for="iconStyleSelect">Bookmark Icons (100% Local)</label>
+            <select id="iconStyleSelect" class="opt-select">
+              <option value="monogram">Domain Monogram Badges</option>
+              <option value="globe">Simple Globe Icons</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="opt-toggles">
+          <label class="opt-checkbox">
+            <input id="openInNewTabChk" type="checkbox">
+            <span>Open bookmarks in a new tab on left-click</span>
+          </label>
+          <label class="opt-checkbox">
+            <input id="hideEmptyRootsChk" type="checkbox">
+            <span>Hide empty top-level Firefox folders (e.g. empty Mobile Bookmarks)</span>
+          </label>
+        </div>
+
+        <div id="settingsStatus" class="opt-status" role="status" aria-live="polite"></div>
+      </section>
+    </div>
+  </div>
+
+  <script type="module" src="options.js"></script>
+</body>
+</html>

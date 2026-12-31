@@ -1,0 +1,814 @@
+/**
+ * Vertical bookmark menu renderer for VertiMark.
+ * Supports:
+ *   1. "flyout"    — Classic cascading browser menu with hover/click submenus
+ *   2. "drilldown" — Firefox AppMenu-style vertical subviews with breadcrumbs
+ *   3. "tree"      — Collapsible nested vertical tree
+ * Plus instant local search, keyboard navigation, and right-click context menu.
+ */
+
+import { createSvgIcon, createBookmarkBadge, extractDomainInfo } from "./icons.js";
+import {
+  openBookmarkUrl,
+  openAllInFolder,
+  bookmarkCurrentTab,
+  createBrowserSubfolder,
+  deleteBrowserNode,
+  deleteItemFromLocalCollection,
+  getExpandedIds,
+  saveExpandedIds,
+} from "./bookmarks-service.js";
+
+export class VerticalMenuController {
+  constructor(options) {
+    this.stageEl = options.stageEl;
+    this.surface = options.surface || "sidebar"; // "popup" | "sidebar"
+    this.onResizeRequest = options.onResizeRequest || null;
+    this.onAfterOpenBookmark = options.onAfterOpenBookmark || null;
+    this.onDataMutated = options.onDataMutated || null;
+
+    this.mode = options.mode || (this.surface === "popup" ? "flyout" : "drilldown");
+    this.settings = options.settings || {};
+    this.rootItems = [];
+    this.sourceMeta = { source: "browser", title: "Browser Bookmarks", isBrowserSource: true };
+    this.searchQuery = "";
+
+    // Mode-specific navigation state
+    this.flyoutPath = [];    // Array of folder nodes currently open as cascading submenus
+    this.drillStack = [];    // Array of folder nodes drilled into
+    this.expandedIds = new Set();
+    this.hoverTimer = null;
+    this.contextMenuEl = null;
+    this.toastEl = null;
+    this.toastTimer = null;
+
+    this._bindGlobalEvents();
+  }
+
+  async init() {
+    this.expandedIds = await getExpandedIds();
+  }
+
+  setMode(mode) {
+    if (this.mode === mode) return;
+    this.mode = mode;
+    this.flyoutPath = [];
+    this.drillStack = [];
+    this.render();
+  }
+
+  setSettings(settings) {
+    this.settings = settings;
+    this.render();
+  }
+
+  setData(items, sourceMeta) {
+    this.rootItems = Array.isArray(items) ? items : [];
+    this.sourceMeta = sourceMeta || this.sourceMeta;
+
+    // Reconcile open flyout/drill paths if folders still exist after a live update
+    this.flyoutPath = this._reconcileFolderPath(this.flyoutPath, this.rootItems);
+    this.drillStack = this._reconcileFolderPath(this.drillStack, this.rootItems);
+    this.render();
+  }
+
+  setSearchQuery(query) {
+    this.searchQuery = (query || "").trim();
+    this.render();
+  }
+
+  _reconcileFolderPath(path, rootList) {
+    const next = [];
+    let currentList = rootList;
+    for (const folder of path) {
+      const match = (currentList || []).find((n) => n.type === "folder" && n.id === folder.id);
+      if (!match) break;
+      next.push(match);
+      currentList = match.children || [];
+    }
+    return next;
+  }
+
+  render() {
+    this._closeContextMenu();
+    this.stageEl.innerHTML = "";
+
+    if (this.searchQuery) {
+      this._renderSearchResults();
+      this._notifyResize(1);
+      return;
+    }
+
+    if (this.mode === "flyout") {
+      this._renderFlyout();
+      this._notifyResize(1 + this.flyoutPath.length);
+    } else if (this.mode === "drilldown") {
+      this._renderDrilldown();
+      this._notifyResize(1);
+    } else {
+      this._renderTree();
+      this._notifyResize(1);
+    }
+  }
+
+  _notifyResize(columnCount) {
+    if (typeof this.onResizeRequest === "function") {
+      this.onResizeRequest(columnCount);
+    }
+  }
+
+  /* ==========================
+   * MODE 1: FLYOUT SUBMENUS
+   * ========================== */
+  _renderFlyout() {
+    const wrapper = document.createElement("div");
+    wrapper.className = "vm-flyout-wrapper";
+
+    // Level 0 (root) + each open folder in flyoutPath
+    const levels = [
+      { folder: null, title: this.sourceMeta.title, items: this.rootItems },
+      ...this.flyoutPath.map((folder) => ({
+        folder,
+        title: folder.title,
+        items: folder.children || [],
+      })),
+    ];
+
+    levels.forEach((level, depth) => {
+      const col = document.createElement("div");
+      col.className = "vm-flyout-column";
+      col.setAttribute("role", "menu");
+      col.dataset.depth = String(depth);
+
+      if (depth > 0 && level.folder) {
+        const header = document.createElement("div");
+        header.className = "vm-flyout-header";
+
+        const titleSpan = document.createElement("span");
+        titleSpan.className = "vm-flyout-header-title";
+        titleSpan.textContent = level.title;
+        header.appendChild(titleSpan);
+
+        const directBookmarks = (level.items || []).filter((i) => i.type === "bookmark");
+        if (directBookmarks.length > 0) {
+          const openAllBtn = document.createElement("button");
+          openAllBtn.type = "button";
+          openAllBtn.className = "vm-icon-btn";
+          openAllBtn.title = `Open all ${directBookmarks.length} bookmarks in tabs`;
+          openAllBtn.appendChild(createSvgIcon("openAll", "vm-icon"));
+          openAllBtn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            openAllInFolder(level.folder);
+            if (this.onAfterOpenBookmark) this.onAfterOpenBookmark();
+          });
+          header.appendChild(openAllBtn);
+        }
+
+        col.appendChild(header);
+      }
+
+      if (!level.items || level.items.length === 0) {
+        col.appendChild(this._createEmptyState(depth === 0 ? "No bookmarks found" : "Empty folder"));
+      } else {
+        const activeChildFolderId = this.flyoutPath[depth]?.id || null;
+        for (const item of level.items) {
+          const el = this._createMenuItem(item, {
+            depth,
+            isOpenFolder: item.type === "folder" && item.id === activeChildFolderId,
+            onFolderActivate: (folder) => {
+              this._openFlyoutFolder(depth, folder);
+            },
+            onFolderHover: (folder) => {
+              this._scheduleHoverAction(() => {
+                if (this.flyoutPath[depth]?.id !== folder.id) {
+                  this._openFlyoutFolder(depth, folder);
+                }
+              });
+            },
+            onBookmarkHover: () => {
+              this._scheduleHoverAction(() => {
+                if (this.flyoutPath.length > depth) {
+                  this.flyoutPath = this.flyoutPath.slice(0, depth);
+                  this.render();
+                }
+              });
+            },
+          });
+          if (el) col.appendChild(el);
+        }
+      }
+
+      wrapper.appendChild(col);
+    });
+
+    this.stageEl.appendChild(wrapper);
+
+    // Ensure the newest submenu column is scrolled into view if overflowed horizontally
+    if (wrapper.scrollWidth > wrapper.clientWidth) {
+      wrapper.scrollLeft = wrapper.scrollWidth;
+    }
+  }
+
+  _openFlyoutFolder(depth, folder) {
+    clearTimeout(this.hoverTimer);
+    this.flyoutPath = [...this.flyoutPath.slice(0, depth), folder];
+    this.render();
+  }
+
+  _scheduleHoverAction(fn) {
+    clearTimeout(this.hoverTimer);
+    const delay = typeof this.settings.hoverOpenDelay === "number" ? this.settings.hoverOpenDelay : 130;
+    this.hoverTimer = setTimeout(fn, delay);
+  }
+
+  /* ==========================
+   * MODE 2: DRILL-DOWN SUBMENU
+   * ========================== */
+  _renderDrilldown() {
+    const container = document.createElement("div");
+    container.style.display = "flex";
+    container.style.flexDirection = "column";
+    container.style.width = "100%";
+    container.style.height = "100%";
+
+    const currentFolder = this.drillStack[this.drillStack.length - 1] || null;
+    const currentItems = currentFolder ? currentFolder.children || [] : this.rootItems;
+
+    if (currentFolder) {
+      const nav = document.createElement("div");
+      nav.className = "vm-drill-nav";
+
+      const backBtn = document.createElement("button");
+      backBtn.type = "button";
+      backBtn.className = "vm-drill-back";
+      backBtn.appendChild(createSvgIcon("chevronLeft", "vm-icon"));
+
+      const titleSpan = document.createElement("span");
+      titleSpan.className = "vm-drill-back-title";
+      titleSpan.textContent = currentFolder.title;
+      backBtn.appendChild(titleSpan);
+
+      const directBookmarks = currentItems.filter((i) => i.type === "bookmark");
+      if (directBookmarks.length > 0) {
+        const openAll = document.createElement("span");
+        openAll.className = "vm-icon-btn";
+        openAll.title = `Open all ${directBookmarks.length} bookmarks in tabs`;
+        openAll.appendChild(createSvgIcon("openAll", "vm-icon"));
+        openAll.addEventListener("click", (e) => {
+          e.stopPropagation();
+          openAllInFolder(currentFolder);
+          if (this.onAfterOpenBookmark) this.onAfterOpenBookmark();
+        });
+        backBtn.appendChild(openAll);
+      }
+
+      backBtn.addEventListener("click", () => {
+        this.drillStack.pop();
+        this.render();
+      });
+      nav.appendChild(backBtn);
+
+      // Breadcrumb trail
+      if (this.drillStack.length > 1) {
+        const crumbs = document.createElement("div");
+        crumbs.className = "vm-breadcrumbs";
+
+        const rootCrumb = document.createElement("button");
+        rootCrumb.type = "button";
+        rootCrumb.className = "vm-crumb-btn";
+        rootCrumb.textContent = this.sourceMeta.title || "Root";
+        rootCrumb.addEventListener("click", () => {
+          this.drillStack = [];
+          this.render();
+        });
+        crumbs.appendChild(rootCrumb);
+
+        this.drillStack.forEach((folder, idx) => {
+          const sep = document.createElement("span");
+          sep.className = "vm-crumb-sep";
+          sep.textContent = "›";
+          crumbs.appendChild(sep);
+
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "vm-crumb-btn";
+          btn.textContent = folder.title;
+          btn.addEventListener("click", () => {
+            this.drillStack = this.drillStack.slice(0, idx + 1);
+            this.render();
+          });
+          crumbs.appendChild(btn);
+        });
+
+        nav.appendChild(crumbs);
+      }
+
+      container.appendChild(nav);
+    }
+
+    const col = document.createElement("div");
+    col.className = "vm-menu-column";
+    col.setAttribute("role", "menu");
+
+    if (!currentItems || currentItems.length === 0) {
+      col.appendChild(this._createEmptyState(currentFolder ? "This folder is empty" : "No bookmarks found"));
+    } else {
+      for (const item of currentItems) {
+        const el = this._createMenuItem(item, {
+          depth: 0,
+          onFolderActivate: (folder) => {
+            this.drillStack.push(folder);
+            this.render();
+          },
+        });
+        if (el) col.appendChild(el);
+      }
+    }
+
+    container.appendChild(col);
+    this.stageEl.appendChild(container);
+  }
+
+  /* ==========================
+   * MODE 3: COLLAPSIBLE TREE
+   * ========================== */
+  _renderTree() {
+    const col = document.createElement("div");
+    col.className = "vm-menu-column";
+    col.setAttribute("role", "tree");
+
+    if (!this.rootItems || this.rootItems.length === 0) {
+      col.appendChild(this._createEmptyState("No bookmarks found"));
+    } else {
+      this._appendTreeNodes(col, this.rootItems);
+    }
+
+    this.stageEl.appendChild(col);
+  }
+
+  _appendTreeNodes(parentEl, nodes) {
+    for (const item of nodes) {
+      if (item.type === "separator") {
+        const hr = document.createElement("hr");
+        hr.className = "vm-separator";
+        parentEl.appendChild(hr);
+        continue;
+      }
+
+      if (item.type === "folder") {
+        const isExpanded = this.expandedIds.has(item.id);
+        const btn = this._createMenuItem(item, {
+          isTreeFolder: true,
+          isExpanded,
+          onFolderActivate: async (folder) => {
+            if (this.expandedIds.has(folder.id)) {
+              this.expandedIds.delete(folder.id);
+            } else {
+              this.expandedIds.add(folder.id);
+            }
+            await saveExpandedIds(this.expandedIds);
+            this.render();
+          },
+        });
+        parentEl.appendChild(btn);
+
+        if (isExpanded) {
+          const childWrap = document.createElement("div");
+          childWrap.className = "vm-tree-children";
+          if (!item.children || item.children.length === 0) {
+            const empty = document.createElement("div");
+            empty.className = "vm-item-meta";
+            empty.style.padding = "4px 8px";
+            empty.textContent = "(Empty)";
+            childWrap.appendChild(empty);
+          } else {
+            this._appendTreeNodes(childWrap, item.children);
+          }
+          parentEl.appendChild(childWrap);
+        }
+        continue;
+      }
+
+      const el = this._createMenuItem(item, {});
+      if (el) parentEl.appendChild(el);
+    }
+  }
+
+  /* ==========================
+   * SEARCH RESULTS
+   * ========================== */
+  _renderSearchResults() {
+    const col = document.createElement("div");
+    col.className = "vm-menu-column";
+    col.setAttribute("role", "menu");
+
+    const q = this.searchQuery.toLowerCase();
+    const matches = [];
+
+    function walk(list, trail) {
+      for (const item of list || []) {
+        if (item.type === "bookmark") {
+          const hayTitle = (item.title || "").toLowerCase();
+          const hayUrl = (item.url || "").toLowerCase();
+          if (hayTitle.includes(q) || hayUrl.includes(q)) {
+            matches.push({ item, trail });
+          }
+        } else if (item.type === "folder") {
+          walk(item.children, [...trail, item.title]);
+        }
+      }
+    }
+
+    walk(this.rootItems, []);
+
+    if (matches.length === 0) {
+      col.appendChild(this._createEmptyState(`No matches for "${this.searchQuery}"`));
+    } else {
+      const limit = Math.min(matches.length, 200);
+      for (let i = 0; i < limit; i++) {
+        const { item, trail } = matches[i];
+        const { host } = extractDomainInfo(item.url);
+        const pathLabel = trail.length > 0 ? `${trail.join(" › ")} · ${host}` : host;
+        const el = this._createMenuItem(item, { metaText: pathLabel });
+        if (el) col.appendChild(el);
+      }
+    }
+
+    this.stageEl.appendChild(col);
+  }
+
+  /* ==========================
+   * ITEM BUILDER
+   * ========================== */
+  _createMenuItem(item, opts = {}) {
+    if (item.type === "separator") {
+      const hr = document.createElement("hr");
+      hr.className = "vm-separator";
+      return hr;
+    }
+
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "vm-item";
+    btn.setAttribute("role", "menuitem");
+    btn.dataset.nodeId = item.id || "";
+    btn.dataset.nodeType = item.type;
+
+    if (opts.isOpenFolder) {
+      btn.classList.add("is-open-folder");
+    }
+
+    if (item.type === "folder") {
+      btn.setAttribute("aria-haspopup", "menu");
+      btn.setAttribute("aria-expanded", String(Boolean(opts.isOpenFolder || opts.isExpanded)));
+
+      const folderIcon = createSvgIcon(
+        opts.isExpanded || opts.isOpenFolder ? "folderOpen" : "folder",
+        "vm-icon vm-icon-folder"
+      );
+      btn.appendChild(folderIcon);
+
+      const textWrap = document.createElement("span");
+      textWrap.className = "vm-item-text";
+      const titleSpan = document.createElement("span");
+      titleSpan.className = "vm-item-title";
+      titleSpan.textContent = item.title || "Untitled Folder";
+      textWrap.appendChild(titleSpan);
+      btn.appendChild(textWrap);
+
+      const count = (item.children || []).filter((c) => c.type !== "separator").length;
+      if (count > 0) {
+        const countEl = document.createElement("span");
+        countEl.className = "vm-folder-count";
+        countEl.textContent = String(count);
+        btn.appendChild(countEl);
+      }
+
+      const chevronName = opts.isTreeFolder
+        ? opts.isExpanded
+          ? "chevronDown"
+          : "chevronRight"
+        : "chevronRight";
+      btn.appendChild(createSvgIcon(chevronName, "vm-icon vm-icon-chevron"));
+
+      btn.addEventListener("click", (e) => {
+        e.preventDefault();
+        if (opts.onFolderActivate) opts.onFolderActivate(item);
+      });
+
+      if (opts.onFolderHover) {
+        btn.addEventListener("mouseenter", () => opts.onFolderHover(item));
+      }
+
+      btn.addEventListener("contextmenu", (e) => {
+        e.preventDefault();
+        this._openContextMenu(e.clientX, e.clientY, item);
+      });
+
+      return btn;
+    }
+
+    // Bookmark item
+    btn.title = item.url ? `${item.title}\n${item.url}` : item.title;
+    const badge = createBookmarkBadge(item.url, this.settings.iconStyle || "monogram");
+    btn.appendChild(badge);
+
+    const textWrap = document.createElement("span");
+    textWrap.className = "vm-item-text";
+    const titleSpan = document.createElement("span");
+    titleSpan.className = "vm-item-title";
+    titleSpan.textContent = item.title || item.url || "Untitled";
+    textWrap.appendChild(titleSpan);
+
+    if (opts.metaText) {
+      const metaSpan = document.createElement("span");
+      metaSpan.className = "vm-item-meta";
+      metaSpan.textContent = opts.metaText;
+      textWrap.appendChild(metaSpan);
+    }
+
+    btn.appendChild(textWrap);
+
+    btn.addEventListener("click", (e) => {
+      e.preventDefault();
+      this._handleOpenBookmark(item.url, e);
+    });
+
+    btn.addEventListener("auxclick", (e) => {
+      if (e.button === 1) {
+        e.preventDefault();
+        this._handleOpenBookmark(item.url, { ctrlKey: true });
+      }
+    });
+
+    if (opts.onBookmarkHover) {
+      btn.addEventListener("mouseenter", () => opts.onBookmarkHover(item));
+    }
+
+    btn.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      this._openContextMenu(e.clientX, e.clientY, item);
+    });
+
+    return btn;
+  }
+
+  async _handleOpenBookmark(url, eventLike = {}) {
+    const newWindow = Boolean(eventLike.shiftKey);
+    const background = Boolean(eventLike.ctrlKey || eventLike.metaKey);
+    const newTab = Boolean(this.settings.openInNewTab) && !newWindow && !background;
+
+    await openBookmarkUrl(url, { newTab, background, newWindow });
+    if (this.onAfterOpenBookmark && !background) {
+      this.onAfterOpenBookmark();
+    }
+  }
+
+  _createEmptyState(message) {
+    const box = document.createElement("div");
+    box.className = "vm-empty";
+    const title = document.createElement("div");
+    title.className = "vm-empty-title";
+    title.textContent = message;
+    box.appendChild(title);
+    return box;
+  }
+
+  /* ==========================
+   * CONTEXT MENU
+   * ========================== */
+  _openContextMenu(x, y, item) {
+    this._closeContextMenu();
+
+    const menu = document.createElement("div");
+    menu.className = "vm-context-menu";
+    menu.setAttribute("role", "menu");
+
+    const actions = [];
+
+    if (item.type === "bookmark") {
+      actions.push(
+        {
+          label: "Open in Current Tab",
+          onClick: () => openBookmarkUrl(item.url, { newTab: false }),
+        },
+        {
+          label: "Open in New Tab",
+          onClick: () => openBookmarkUrl(item.url, { newTab: true }),
+        },
+        {
+          label: "Open in New Window",
+          onClick: () => openBookmarkUrl(item.url, { newWindow: true }),
+        },
+        { separator: true },
+        {
+          label: "Copy URL",
+          onClick: async () => {
+            try {
+              await navigator.clipboard.writeText(item.url);
+              this.showToast("URL copied");
+            } catch {
+              this.showToast("Could not copy URL");
+            }
+          },
+        }
+      );
+    } else if (item.type === "folder") {
+      const directBookmarks = (item.children || []).filter((c) => c.type === "bookmark");
+      if (directBookmarks.length > 0) {
+        actions.push({
+          label: `Open All (${directBookmarks.length}) in Tabs`,
+          onClick: () => openAllInFolder(item),
+        });
+      }
+      if (this.sourceMeta.isBrowserSource && item.id) {
+        actions.push(
+          {
+            label: "Bookmark Current Tab Here",
+            onClick: async () => {
+              await bookmarkCurrentTab(item.id);
+              this.showToast("Page bookmarked");
+              if (this.onDataMutated) this.onDataMutated();
+            },
+          },
+          {
+            label: "New Subfolder...",
+            onClick: async () => {
+              const name = window.prompt("New folder name:", "New Folder");
+              if (name && name.trim()) {
+                await createBrowserSubfolder(item.id, name.trim());
+                this.showToast("Folder created");
+                if (this.onDataMutated) this.onDataMutated();
+              }
+            },
+          }
+        );
+      }
+    }
+
+    // Delete action (prevent deleting Firefox built-in root containers)
+    const protectedIds = new Set(["root________", "menu________", "toolbar_____", "unfiled_____", "mobile______"]);
+    if (!protectedIds.has(item.id)) {
+      if (actions.length > 0) actions.push({ separator: true });
+      actions.push({
+        label: item.type === "folder" ? "Delete Folder" : "Delete Bookmark",
+        danger: true,
+        onClick: async () => {
+          if (this.sourceMeta.isBrowserSource) {
+            await deleteBrowserNode(item);
+          } else if (this.sourceMeta.collectionId) {
+            await deleteItemFromLocalCollection(this.sourceMeta.collectionId, item.id);
+          }
+          this.showToast("Deleted");
+          if (this.onDataMutated) this.onDataMutated();
+        },
+      });
+    }
+
+    for (const act of actions) {
+      if (act.separator) {
+        const sep = document.createElement("div");
+        sep.className = "vm-context-sep";
+        menu.appendChild(sep);
+        continue;
+      }
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "vm-context-item" + (act.danger ? " is-danger" : "");
+      btn.textContent = act.label;
+      btn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        this._closeContextMenu();
+        await act.onClick();
+      });
+      menu.appendChild(btn);
+    }
+
+    document.body.appendChild(menu);
+    this.contextMenuEl = menu;
+
+    // Keep context menu inside viewport bounds
+    const rect = menu.getBoundingClientRect();
+    const left = Math.min(x, Math.max(4, window.innerWidth - rect.width - 6));
+    const top = Math.min(y, Math.max(4, window.innerHeight - rect.height - 6));
+    menu.style.left = `${left}px`;
+    menu.style.top = `${top}px`;
+  }
+
+  _closeContextMenu() {
+    if (this.contextMenuEl) {
+      this.contextMenuEl.remove();
+      this.contextMenuEl = null;
+    }
+  }
+
+  showToast(message) {
+    if (!this.toastEl) {
+      this.toastEl = document.createElement("div");
+      this.toastEl.className = "vm-toast";
+      document.body.appendChild(this.toastEl);
+    }
+    this.toastEl.textContent = message;
+    this.toastEl.classList.add("is-visible");
+    clearTimeout(this.toastTimer);
+    this.toastTimer = setTimeout(() => {
+      this.toastEl?.classList.remove("is-visible");
+    }, 1800);
+  }
+
+  /* ==========================
+   * KEYBOARD NAVIGATION
+   * ========================== */
+  _bindGlobalEvents() {
+    document.addEventListener("click", () => this._closeContextMenu());
+    document.addEventListener("keydown", (e) => this._handleKeyDown(e));
+  }
+
+  _handleKeyDown(e) {
+    const activeTag = document.activeElement?.tagName?.toUpperCase();
+    const inInput = activeTag === "INPUT" || activeTag === "SELECT" || activeTag === "TEXTAREA";
+
+    if (e.key === "Escape") {
+      if (this.contextMenuEl) {
+        this._closeContextMenu();
+        e.preventDefault();
+        return;
+      }
+      if (this.mode === "flyout" && this.flyoutPath.length > 0) {
+        this.flyoutPath.pop();
+        this.render();
+        e.preventDefault();
+        return;
+      }
+      if (this.mode === "drilldown" && this.drillStack.length > 0) {
+        this.drillStack.pop();
+        this.render();
+        e.preventDefault();
+        return;
+      }
+    }
+
+    if (inInput) {
+      if (e.key === "ArrowDown") {
+        const firstItem = this.stageEl.querySelector(".vm-item");
+        if (firstItem) {
+          firstItem.focus();
+          e.preventDefault();
+        }
+      }
+      return;
+    }
+
+    const activeEl = document.activeElement;
+    const isMenuItem = activeEl && activeEl.classList.contains("vm-item");
+
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      const col = isMenuItem
+        ? activeEl.closest(".vm-flyout-column, .vm-menu-column")
+        : this.stageEl.querySelector(".vm-flyout-column:last-child, .vm-menu-column");
+      if (!col) return;
+      const items = Array.from(col.querySelectorAll(".vm-item"));
+      if (items.length === 0) return;
+
+      const idx = isMenuItem ? items.indexOf(activeEl) : -1;
+      const nextIdx =
+        e.key === "ArrowDown"
+          ? (idx + 1) % items.length
+          : (idx - 1 + items.length) % items.length;
+      items[nextIdx].focus();
+      e.preventDefault();
+      return;
+    }
+
+    if (e.key === "ArrowRight" && isMenuItem && activeEl.dataset.nodeType === "folder") {
+      activeEl.click();
+      requestAnimationFrame(() => {
+        const targetCol = this.stageEl.querySelector(".vm-flyout-column:last-child, .vm-menu-column");
+        const first = targetCol?.querySelector(".vm-item");
+        if (first) first.focus();
+      });
+      e.preventDefault();
+      return;
+    }
+
+    if (e.key === "ArrowLeft" || (e.key === "Backspace" && this.mode === "drilldown")) {
+      if (this.mode === "flyout" && this.flyoutPath.length > 0) {
+        const closingId = this.flyoutPath.pop()?.id;
+        this.render();
+        requestAnimationFrame(() => {
+          const prevBtn = this.stageEl.querySelector(`.vm-item[data-node-id="${CSS.escape(closingId || "")}"]`);
+          if (prevBtn) prevBtn.focus();
+        });
+        e.preventDefault();
+      } else if (this.mode === "drilldown" && this.drillStack.length > 0) {
+        this.drillStack.pop();
+        this.render();
+        requestAnimationFrame(() => {
+          const first = this.stageEl.querySelector(".vm-item");
+          if (first) first.focus();
+        });
+        e.preventDefault();
+      }
+    }
+  }
+}

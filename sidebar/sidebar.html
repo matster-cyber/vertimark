@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>VertiMark Sidebar</title>
+  <link rel="stylesheet" href="../shared/styles.css">
+  <link rel="stylesheet" href="sidebar.css">
+</head>
+<body>
+  <div class="vm-app" id="app">
+    <header class="vm-header">
+      <div class="vm-header-top">
+        <select id="sourceSelect" class="vm-source-select" aria-label="Bookmark source">
+          <option value="browser">Browser Bookmarks</option>
+        </select>
+        <button id="modeDrillBtn" class="vm-icon-btn" type="button" title="Submenu View (Firefox Menu Style)"></button>
+        <button id="modeTreeBtn" class="vm-icon-btn" type="button" title="Collapsible Tree View"></button>
+        <button id="openOptionsBtn" class="vm-icon-btn" type="button" title="Import Bookmarks & Settings"></button>
+      </div>
+      <div class="vm-search-wrap">
+        <span id="searchIconHost" class="vm-search-icon"></span>
+        <input id="searchInput" class="vm-search-input" type="search" placeholder="Search bookmarks... (/)" autocomplete="off" spellcheck="false">
+        <button id="searchClearBtn" class="vm-search-clear" type="button" title="Clear search"></button>
+      </div>
+    </header>
+
+    <main id="menuStage" class="vm-menu-stage"></main>
+
+    <footer class="vm-footer">
+      <span id="statusText">100% Local</span>
+      <button id="importBtn" class="vm-footer-btn" type="button"></button>
+    </footer>
+  </div>
+  <script type="module" src="sidebar.js"></script>
+</body>
+</html>

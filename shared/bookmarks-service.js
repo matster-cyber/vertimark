@@ -1,0 +1,429 @@
+/**
+ * Local bookmarks & storage service for VertiMark.
+ * Reads live Firefox bookmarks via browser.bookmarks and manages
+ * locally imported collections and user preferences in browser.storage.local.
+ */
+
+const api = typeof browser !== "undefined" ? browser : typeof chrome !== "undefined" ? chrome : null;
+
+export const DEFAULT_SETTINGS = {
+  popupMode: "flyout",       // "flyout" | "drilldown" | "tree"
+  sidebarMode: "drilldown",  // "drilldown" | "tree"
+  theme: "system",           // "system" | "light" | "dark"
+  density: "comfortable",    // "compact" | "comfortable"
+  iconStyle: "monogram",     // "monogram" | "globe"
+  openInNewTab: false,
+  hideEmptyRoots: true,
+  defaultRoot: "all",        // "all" | "menu________" | "toolbar_____" | "unfiled_____"
+  activeSource: "browser",   // "browser" | "collection:<id>"
+  hoverOpenDelay: 130,
+};
+
+const STORAGE_KEYS = {
+  SETTINGS: "vertimark_settings",
+  COLLECTIONS: "vertimark_collections",
+  EXPANDED_IDS: "vertimark_expanded_ids",
+};
+
+/**
+ * Load user settings merged with defaults.
+ */
+export async function getSettings() {
+  if (!api?.storage?.local) return { ...DEFAULT_SETTINGS };
+  try {
+    const res = await api.storage.local.get(STORAGE_KEYS.SETTINGS);
+    return { ...DEFAULT_SETTINGS, ...(res[STORAGE_KEYS.SETTINGS] || {}) };
+  } catch {
+    return { ...DEFAULT_SETTINGS };
+  }
+}
+
+/**
+ * Save partial or full settings locally.
+ */
+export async function saveSettings(partial) {
+  const current = await getSettings();
+  const next = { ...current, ...partial };
+  if (api?.storage?.local) {
+    await api.storage.local.set({ [STORAGE_KEYS.SETTINGS]: next });
+  }
+  return next;
+}
+
+/**
+ * Load expanded folder IDs for tree mode.
+ */
+export async function getExpandedIds() {
+  if (!api?.storage?.local) return new Set();
+  try {
+    const res = await api.storage.local.get(STORAGE_KEYS.EXPANDED_IDS);
+    const arr = res[STORAGE_KEYS.EXPANDED_IDS];
+    return new Set(Array.isArray(arr) ? arr : []);
+  } catch {
+    return new Set();
+  }
+}
+
+/**
+ * Persist expanded folder IDs for tree mode.
+ */
+export async function saveExpandedIds(idSet) {
+  if (!api?.storage?.local) return;
+  await api.storage.local.set({
+    [STORAGE_KEYS.EXPANDED_IDS]: Array.from(idSet),
+  });
+}
+
+/**
+ * Normalize a Firefox BookmarkTreeNode into a consistent internal shape.
+ */
+function normalizeBrowserNode(node) {
+  if (!node) return null;
+  if (node.type === "separator") {
+    return {
+      id: node.id,
+      parentId: node.parentId,
+      type: "separator",
+      title: "",
+      isBrowserNode: true,
+    };
+  }
+  if (node.url) {
+    if (node.url.startsWith("place:")) return null;
+    return {
+      id: node.id,
+      parentId: node.parentId,
+      type: "bookmark",
+      title: node.title || node.url,
+      url: node.url,
+      isBrowserNode: true,
+    };
+  }
+  const children = Array.isArray(node.children)
+    ? node.children.map(normalizeBrowserNode).filter(Boolean)
+    : [];
+  return {
+    id: node.id,
+    parentId: node.parentId,
+    type: "folder",
+    title: node.title || "Untitled Folder",
+    children,
+    isBrowserNode: true,
+  };
+}
+
+/**
+ * Fetch the live Firefox bookmark tree.
+ */
+export async function getBrowserBookmarksTree(settings = DEFAULT_SETTINGS) {
+  if (!api?.bookmarks?.getTree) {
+    return [];
+  }
+  const tree = await api.bookmarks.getTree();
+  const root = tree[0];
+  if (!root || !Array.isArray(root.children)) return [];
+
+  let roots = root.children.map(normalizeBrowserNode).filter(Boolean);
+
+  if (settings.defaultRoot && settings.defaultRoot !== "all") {
+    const selected = roots.find((r) => r.id === settings.defaultRoot);
+    if (selected) {
+      return selected.children || [];
+    }
+  }
+
+  if (settings.hideEmptyRoots) {
+    roots = roots.filter((r) => r.children && r.children.length > 0);
+  }
+
+  return roots;
+}
+
+/**
+ * List available browser root folders for settings/import target selection.
+ */
+export async function getBrowserRoots() {
+  if (!api?.bookmarks?.getTree) return [];
+  const tree = await api.bookmarks.getTree();
+  const root = tree[0];
+  if (!root || !Array.isArray(root.children)) return [];
+  return root.children.map((r) => ({
+    id: r.id,
+    title: r.title || r.id,
+  }));
+}
+
+/**
+ * Retrieve all locally imported bookmark collections.
+ */
+export async function getLocalCollections() {
+  if (!api?.storage?.local) return [];
+  try {
+    const res = await api.storage.local.get(STORAGE_KEYS.COLLECTIONS);
+    const list = res[STORAGE_KEYS.COLLECTIONS];
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Save a newly imported bookmark tree as a local VertiMark collection.
+ */
+export async function saveLocalCollection(tree) {
+  const collections = await getLocalCollections();
+  const entry = {
+    id: tree.id || `col_${Date.now().toString(36)}`,
+    title: tree.title || "Imported Bookmarks",
+    importedAt: new Date().toISOString(),
+    children: tree.children || [],
+  };
+  collections.push(entry);
+  if (api?.storage?.local) {
+    await api.storage.local.set({ [STORAGE_KEYS.COLLECTIONS]: collections });
+  }
+  return entry;
+}
+
+/**
+ * Delete a locally imported bookmark collection by ID.
+ */
+export async function deleteLocalCollection(collectionId) {
+  const collections = await getLocalCollections();
+  const next = collections.filter((c) => c.id !== collectionId);
+  if (api?.storage?.local) {
+    await api.storage.local.set({ [STORAGE_KEYS.COLLECTIONS]: next });
+  }
+  return next;
+}
+
+/**
+ * Delete a single item from a local collection recursively.
+ */
+export async function deleteItemFromLocalCollection(collectionId, itemId) {
+  const collections = await getLocalCollections();
+  const col = collections.find((c) => c.id === collectionId);
+  if (!col) return;
+
+  function prune(list) {
+    return list
+      .filter((item) => item.id !== itemId)
+      .map((item) =>
+        item.type === "folder" ? { ...item, children: prune(item.children || []) } : item
+      );
+  }
+
+  col.children = prune(col.children || []);
+  if (api?.storage?.local) {
+    await api.storage.local.set({ [STORAGE_KEYS.COLLECTIONS]: collections });
+  }
+}
+
+/**
+ * Import a normalized bookmark tree directly into Firefox's native bookmarks.
+ */
+export async function importTreeIntoBrowser(tree, parentFolderId = "unfiled_____") {
+  if (!api?.bookmarks?.create) {
+    throw new Error("Firefox bookmarks API is not available.");
+  }
+
+  const rootFolder = await api.bookmarks.create({
+    parentId: parentFolderId,
+    title: tree.title || "Imported Bookmarks",
+  });
+
+  let createdBookmarks = 0;
+  let createdFolders = 1;
+
+  async function insertChildren(children, parentId) {
+    for (const node of children || []) {
+      if (node.type === "separator") {
+        try {
+          await api.bookmarks.create({ parentId, type: "separator" });
+        } catch {
+          // Some environments restrict separators; ignore safely
+        }
+      } else if (node.type === "bookmark" && node.url) {
+        try {
+          await api.bookmarks.create({
+            parentId,
+            title: node.title || node.url,
+            url: node.url,
+          });
+          createdBookmarks += 1;
+        } catch {
+          // Skip invalid or restricted URLs (e.g., javascript: or chrome://)
+        }
+      } else if (node.type === "folder") {
+        const created = await api.bookmarks.create({
+          parentId,
+          title: node.title || "Folder",
+        });
+        createdFolders += 1;
+        await insertChildren(node.children, created.id);
+      }
+    }
+  }
+
+  await insertChildren(tree.children, rootFolder.id);
+  return { rootFolderId: rootFolder.id, createdBookmarks, createdFolders };
+}
+
+/**
+ * Load the active bookmark list based on settings.activeSource.
+ */
+export async function loadActiveBookmarks(settings) {
+  const source = settings.activeSource || "browser";
+  if (source === "browser") {
+    return {
+      source: "browser",
+      title: "Browser Bookmarks",
+      items: await getBrowserBookmarksTree(settings),
+      isBrowserSource: true,
+    };
+  }
+
+  if (source.startsWith("collection:")) {
+    const id = source.slice("collection:".length);
+    const collections = await getLocalCollections();
+    const found = collections.find((c) => c.id === id);
+    if (found) {
+      return {
+        source,
+        collectionId: found.id,
+        title: found.title,
+        items: found.children || [],
+        isBrowserSource: false,
+      };
+    }
+  }
+
+  // Fallback to browser bookmarks if collection was removed
+  return {
+    source: "browser",
+    title: "Browser Bookmarks",
+    items: await getBrowserBookmarksTree(settings),
+    isBrowserSource: true,
+  };
+}
+
+/**
+ * Open a bookmark URL respecting click modifiers and user settings.
+ */
+export async function openBookmarkUrl(url, { newTab = false, background = false, newWindow = false } = {}) {
+  if (!url) return;
+  if (!api?.tabs) {
+    window.open(url, "_blank", "noopener");
+    return;
+  }
+
+  if (newWindow && api.windows?.create) {
+    await api.windows.create({ url });
+    return;
+  }
+
+  if (newTab || background) {
+    await api.tabs.create({ url, active: !background });
+    return;
+  }
+
+  const tabs = await api.tabs.query({ active: true, currentWindow: true });
+  if (tabs && tabs[0]) {
+    await api.tabs.update(tabs[0].id, { url });
+  } else {
+    await api.tabs.create({ url, active: true });
+  }
+}
+
+/**
+ * Open all direct bookmarks inside a folder in new tabs.
+ */
+export async function openAllInFolder(folderNode) {
+  const urls = (folderNode.children || [])
+    .filter((item) => item.type === "bookmark" && item.url)
+    .map((item) => item.url);
+
+  for (let i = 0; i < urls.length; i++) {
+    await openBookmarkUrl(urls[i], { newTab: true, background: i > 0 });
+  }
+}
+
+/**
+ * Bookmark the currently active tab into a Firefox bookmark folder.
+ */
+export async function bookmarkCurrentTab(parentFolderId) {
+  if (!api?.tabs || !api?.bookmarks?.create) return null;
+  const tabs = await api.tabs.query({ active: true, currentWindow: true });
+  const tab = tabs && tabs[0];
+  if (!tab || !tab.url) return null;
+  return api.bookmarks.create({
+    parentId: parentFolderId,
+    title: tab.title || tab.url,
+    url: tab.url,
+  });
+}
+
+/**
+ * Create a new subfolder inside a Firefox bookmark folder.
+ */
+export async function createBrowserSubfolder(parentFolderId, title) {
+  if (!api?.bookmarks?.create) return null;
+  return api.bookmarks.create({
+    parentId: parentFolderId,
+    title: title || "New Folder",
+  });
+}
+
+/**
+ * Delete a Firefox bookmark or folder (recursively if folder).
+ */
+export async function deleteBrowserNode(node) {
+  if (!api?.bookmarks) return;
+  if (node.type === "folder" && api.bookmarks.removeTree) {
+    await api.bookmarks.removeTree(node.id);
+  } else {
+    await api.bookmarks.remove(node.id);
+  }
+}
+
+/**
+ * Subscribe to live Firefox bookmark and storage changes.
+ * Returns an unsubscribe function.
+ */
+export function subscribeToChanges(callback) {
+  let timer = null;
+  const debounced = () => {
+    clearTimeout(timer);
+    timer = setTimeout(callback, 80);
+  };
+
+  const events = [];
+  if (api?.bookmarks) {
+    for (const evt of ["onCreated", "onRemoved", "onChanged", "onMoved"]) {
+      if (api.bookmarks[evt]) {
+        api.bookmarks[evt].addListener(debounced);
+        events.push([api.bookmarks[evt], debounced]);
+      }
+    }
+  }
+  if (api?.storage?.onChanged) {
+    api.storage.onChanged.addListener(debounced);
+    events.push([api.storage.onChanged, debounced]);
+  }
+
+  return () => {
+    clearTimeout(timer);
+    for (const [emitter, fn] of events) {
+      emitter.removeListener(fn);
+    }
+  };
+}
+
+/**
+ * Apply theme and density attributes to document.documentElement.
+ */
+export function applyAppearance(settings) {
+  const root = document.documentElement;
+  root.dataset.theme = settings.theme || "system";
+  root.dataset.density = settings.density || "comfortable";
+}
