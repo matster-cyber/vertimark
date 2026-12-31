@@ -1,7 +1,7 @@
 /**
  * Vertical bookmark menu renderer for VertiMark.
  * Supports:
- *   1. "flyout"    — Classic cascading browser menu with hover/click submenus
+ *   1. "flyout"    — Classic cascading browser menu with click-to-open submenus
  *   2. "drilldown" — Firefox AppMenu-style vertical subviews with breadcrumbs
  *   3. "tree"      — Collapsible nested vertical tree
  * Plus instant local search, keyboard navigation, and right-click context menu.
@@ -37,7 +37,6 @@ export class VerticalMenuController {
     this.flyoutPath = [];    // Array of folder nodes currently open as cascading submenus
     this.drillStack = [];    // Array of folder nodes drilled into
     this.expandedIds = new Set();
-    this.hoverTimer = null;
     this.contextMenuEl = null;
     this.toastEl = null;
     this.toastTimer = null;
@@ -176,22 +175,7 @@ export class VerticalMenuController {
             depth,
             isOpenFolder: item.type === "folder" && item.id === activeChildFolderId,
             onFolderActivate: (folder) => {
-              this._openFlyoutFolder(depth, folder);
-            },
-            onFolderHover: (folder) => {
-              this._scheduleHoverAction(() => {
-                if (this.flyoutPath[depth]?.id !== folder.id) {
-                  this._openFlyoutFolder(depth, folder);
-                }
-              });
-            },
-            onBookmarkHover: () => {
-              this._scheduleHoverAction(() => {
-                if (this.flyoutPath.length > depth) {
-                  this.flyoutPath = this.flyoutPath.slice(0, depth);
-                  this.render();
-                }
-              });
+              this._toggleFlyoutFolder(depth, folder);
             },
           });
           if (el) col.appendChild(el);
@@ -209,16 +193,13 @@ export class VerticalMenuController {
     }
   }
 
-  _openFlyoutFolder(depth, folder) {
-    clearTimeout(this.hoverTimer);
-    this.flyoutPath = [...this.flyoutPath.slice(0, depth), folder];
+  _toggleFlyoutFolder(depth, folder) {
+    if (this.flyoutPath[depth]?.id === folder.id) {
+      this.flyoutPath = this.flyoutPath.slice(0, depth);
+    } else {
+      this.flyoutPath = [...this.flyoutPath.slice(0, depth), folder];
+    }
     this.render();
-  }
-
-  _scheduleHoverAction(fn) {
-    clearTimeout(this.hoverTimer);
-    const delay = typeof this.settings.hoverOpenDelay === "number" ? this.settings.hoverOpenDelay : 130;
-    this.hoverTimer = setTimeout(fn, delay);
   }
 
   /* ==========================
@@ -496,10 +477,6 @@ export class VerticalMenuController {
         if (opts.onFolderActivate) opts.onFolderActivate(item);
       });
 
-      if (opts.onFolderHover) {
-        btn.addEventListener("mouseenter", () => opts.onFolderHover(item));
-      }
-
       btn.addEventListener("contextmenu", (e) => {
         e.preventDefault();
         this._openContextMenu(e.clientX, e.clientY, item);
@@ -540,10 +517,6 @@ export class VerticalMenuController {
         this._handleOpenBookmark(item.url, { ctrlKey: true });
       }
     });
-
-    if (opts.onBookmarkHover) {
-      btn.addEventListener("mouseenter", () => opts.onBookmarkHover(item));
-    }
 
     btn.addEventListener("contextmenu", (e) => {
       e.preventDefault();
@@ -781,7 +754,9 @@ export class VerticalMenuController {
     }
 
     if (e.key === "ArrowRight" && isMenuItem && activeEl.dataset.nodeType === "folder") {
-      activeEl.click();
+      if (activeEl.getAttribute("aria-expanded") !== "true") {
+        activeEl.click();
+      }
       requestAnimationFrame(() => {
         const targetCol = this.stageEl.querySelector(".vm-flyout-column:last-child, .vm-menu-column");
         const first = targetCol?.querySelector(".vm-item");

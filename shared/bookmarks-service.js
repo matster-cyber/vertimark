@@ -16,7 +16,6 @@ export const DEFAULT_SETTINGS = {
   hideEmptyRoots: true,
   defaultRoot: "all",        // "all" | "menu________" | "toolbar_____" | "unfiled_____"
   activeSource: "browser",   // "browser" | "collection:<id>"
-  hoverOpenDelay: 130,
 };
 
 const STORAGE_KEYS = {

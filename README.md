@@ -5,7 +5,7 @@
 ## Features
 
 - **Vertical Browser Menu Popup (Toolbar Icon)**
-  - **Cascading Flyout Submenus**: Hover or click any folder to open its vertical submenu beside it, just like a native browser menu.
+  - **Cascading Flyout Submenus**: Click any folder to open or close its vertical submenu beside it, just like a native browser menu.
   - **Drill-Down Submenus**: Firefox AppMenu-style vertical subviews with a back header and clickable breadcrumbs.
   - **Collapsible Tree**: Inline expandable folders with persistent open/closed state.
 - **Vertical Sidebar Panel** (`Alt+Shift+V`)
@@ -31,8 +31,8 @@
 4. Click the **VertiMark** icon in your toolbar (or press `Alt+Shift+B` for the vertical menu popup / `Alt+Shift+V` for the vertical sidebar).
 
 ### Option 2: Install Packaged `.xpi`
-A ready-to-install archive is generated at `dist/vertimark-1.0.0.xpi`.
-- For **Firefox Developer Edition**, **Firefox Nightly**, or **Firefox ESR**, set `xpinstall.signatures.required` to `false` in `about:config`, then drag and drop `dist/vertimark-1.0.0.xpi` into Firefox (or install via `about:addons` -> gear icon -> *Install Add-on From File...*).
+A ready-to-install archive can be packaged in `dist/vertimark-<version>.xpi`.
+- For **Firefox Developer Edition**, **Firefox Nightly**, or **Firefox ESR**, set `xpinstall.signatures.required` to `false` in `about:config`, then drag and drop the `.xpi` file into Firefox (or install via `about:addons` -> gear icon -> *Install Add-on From File...*).
 - For standard release Firefox, you can either load temporarily via `about:debugging` or self-sign the `.xpi` for personal use on [addons.mozilla.org](https://addons.mozilla.org/developers/).
 
 ## Keyboard Shortcuts
@@ -45,6 +45,10 @@ A ready-to-install archive is generated at `dist/vertimark-1.0.0.xpi`.
 | `ArrowUp` / `ArrowDown` | Move through vertical menu items |
 | `ArrowRight` / `Enter` | Open folder submenu or launch bookmark |
 | `ArrowLeft` / `Escape` | Close current submenu / go back |
+
+## Version History
+
+See [CHANGELOG.md](CHANGELOG.md) for a full history of releases and changes.
 
 ## Project Structure
 
