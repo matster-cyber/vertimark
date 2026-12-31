@@ -21,7 +21,7 @@ const ICON_PATHS = {
   search:
     '<circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M10.5 10.5 L14 14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>',
   settings:
-    '<circle cx="8" cy="8" r="2.2" fill="none" stroke="currentColor" stroke-width="1.35"/><path d="M8 1.8v1.4m0 9.6v1.4M1.8 8h1.4m9.6 0h1.4M3.6 3.6l1 1m6.8 6.8 1 1m0-8.8-1 1m-6.8 6.8-1 1" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>',
+    '<path d="M6.8 1.7h2.4l.4 1.7 1.4.8 1.7-.5 1.2 2.1-1.3 1.2v2l1.3 1.2-1.2 2.1-1.7-.5-1.4.8-.4 1.7H6.8l-.4-1.7-1.4-.8-1.7.5-1.2-2.1L3.4 9V7L2.1 5.8l1.2-2.1 1.7.5 1.4-.8.4-1.7Z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/><circle cx="8" cy="8" r="2.1" fill="none" stroke="currentColor" stroke-width="1.25"/>',
   import:
     '<path d="M8 2.5v7.5m0 0L5.2 7.2M8 10l2.8-2.8M3 12.5h10" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"/>',
   sidebar:
