@@ -70,6 +70,26 @@
   --vm-shadow: 0 6px 20px rgba(0, 0, 0, 0.45), 0 1px 4px rgba(0, 0, 0, 0.3);
 }
 
+:root[data-theme="bw"] {
+  color-scheme: light;
+  --vm-bg: #ffffff;
+  --vm-bg-elevated: #f5f5f5;
+  --vm-bg-hover: #e8e8e8;
+  --vm-bg-active: #d9d9d9;
+  --vm-bg-selected: #e5e5e5;
+  --vm-border: #1a1a1a;
+  --vm-border-subtle: #d4d4d4;
+  --vm-text: #000000;
+  --vm-text-muted: #262626;
+  --vm-text-subtle: #525252;
+  --vm-accent: #000000;
+  --vm-accent-hover: #262626;
+  --vm-accent-text: #ffffff;
+  --vm-danger: #000000;
+  --vm-folder: #000000;
+  --vm-shadow: 0 4px 16px rgba(0, 0, 0, 0.18), 0 1px 3px rgba(0, 0, 0, 0.12);
+}
+
 :root[data-density="compact"] {
   --vm-item-height: 25px;
   --vm-item-pad-y: 3px;
@@ -486,6 +506,11 @@ body {
 :root[data-theme="dark"] .vm-monogram {
   background: var(--badge-dark-bg, #334155);
   color: var(--badge-dark-fg, #cbd5e1);
+}
+
+:root[data-theme="bw"] .vm-monogram {
+  background: #000000;
+  color: #ffffff;
 }
 
 .vm-item-text {

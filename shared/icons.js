@@ -42,6 +42,8 @@ const ICON_PATHS = {
     '<circle cx="8" cy="8" r="3" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 1.8v1.5m0 9.4v1.5M1.8 8h1.5m9.4 0h1.5M3.6 3.6l1.1 1.1m6.6 6.6 1.1 1.1m0-8.8-1.1 1.1m-6.6 6.6-1.1 1.1" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>',
   moon:
     '<path d="M12.6 9.8A5.2 5.2 0 0 1 6.2 3.4a5.4 5.4 0 1 0 6.4 6.4Z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>',
+  contrast:
+    '<circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 2.5a5.5 5.5 0 0 1 0 11Z" fill="currentColor"/>',
   bookmarkAdd:
     '<path d="M4 2.5h8a1 1 0 0 1 1 1v10.2l-5-3-5 3V3.5a1 1 0 0 1 1-1Z" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/><path d="M8 5v3.5M6.25 6.75h3.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>',
   bookmarkSaved:

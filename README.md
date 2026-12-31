@@ -13,8 +13,8 @@
 - **Add to Bookmarks & `+` New Website / Folder**
   - Click the bookmark icon to save the current tab, or click **`+`** to add any website or new folder manually.
   - Check **Add to VertiMark only** to keep the bookmark or folder exclusively in VertiMark's local storage without modifying Firefox's built-in bookmarks.
-- **One-Click Light / Dark Mode**
-  - Switch between Light and Dark themes directly inside the popup or sidebar header (or match your system theme in Options).
+- **One-Click Light / Dark / Black & White Themes**
+  - Cycle between Light, Dark, and high-contrast Black & White themes directly inside the popup or sidebar header (or match your system theme in Options).
 - **Live Firefox Bookmarks + Local Import/Export**
   - Displays your live Firefox bookmarks (`Bookmarks Menu`, `Bookmarks Toolbar`, `Other Bookmarks`, `Mobile Bookmarks`) and updates automatically when bookmarks change.
   - Import standard **Netscape Bookmark HTML** (`bookmarks.html` from Firefox/Chrome/Edge/Safari) or **JSON** bookmark backups either as a **Local VertiMark Collection** (without touching Firefox's bookmarks) or directly into Firefox Bookmarks.

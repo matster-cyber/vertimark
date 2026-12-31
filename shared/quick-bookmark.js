@@ -26,18 +26,23 @@ import {
 
 /**
  * Sync the theme toggle button's icon and tooltip with the current effective theme.
+ * Cycles: Light -> Dark -> Black & White -> Light.
  */
 export function renderThemeToggleButton(btn, settings) {
   const effective = resolveEffectiveTheme(settings?.theme || "system");
   btn.innerHTML = "";
-  if (effective === "dark") {
-    btn.appendChild(createSvgIcon("sun", "vm-icon"));
-    btn.title = "Switch to Light Mode";
-    btn.setAttribute("aria-label", "Switch to Light Mode");
-  } else {
+  if (effective === "light") {
     btn.appendChild(createSvgIcon("moon", "vm-icon"));
-    btn.title = "Switch to Dark Mode";
+    btn.title = "Theme: Light (click for Dark)";
     btn.setAttribute("aria-label", "Switch to Dark Mode");
+  } else if (effective === "dark") {
+    btn.appendChild(createSvgIcon("contrast", "vm-icon"));
+    btn.title = "Theme: Dark (click for Black & White)";
+    btn.setAttribute("aria-label", "Switch to Black & White Mode");
+  } else {
+    btn.appendChild(createSvgIcon("sun", "vm-icon"));
+    btn.title = "Theme: Black & White (click for Light)";
+    btn.setAttribute("aria-label", "Switch to Light Mode");
   }
 }
 

@@ -9,7 +9,7 @@ const api = typeof browser !== "undefined" ? browser : typeof chrome !== "undefi
 export const DEFAULT_SETTINGS = {
   popupMode: "flyout",       // "flyout" | "drilldown" | "tree"
   sidebarMode: "drilldown",  // "drilldown" | "tree"
-  theme: "system",           // "system" | "light" | "dark"
+  theme: "system",           // "system" | "light" | "dark" | "bw"
   density: "comfortable",    // "compact" | "comfortable"
   iconStyle: "monogram",     // "monogram" | "globe"
   openInNewTab: false,
@@ -425,10 +425,11 @@ function generateNodeId(prefix = "vm") {
 }
 
 /**
- * Resolve the effective theme ("light" or "dark") given a theme setting.
+ * Resolve the effective theme ("light", "dark", or "bw") given a theme setting.
  */
 export function resolveEffectiveTheme(theme = "system") {
   if (theme === "dark") return "dark";
+  if (theme === "bw") return "bw";
   if (theme === "light") return "light";
   if (typeof window !== "undefined" && window.matchMedia) {
     return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
@@ -437,11 +438,12 @@ export function resolveEffectiveTheme(theme = "system") {
 }
 
 /**
- * Toggle immediately between light and dark themes and persist locally.
+ * Cycle through Light -> Dark -> Black & White themes and persist locally.
  */
 export async function toggleLightDarkTheme(currentSettings) {
   const effective = resolveEffectiveTheme(currentSettings?.theme || "system");
-  const nextTheme = effective === "dark" ? "light" : "dark";
+  const nextTheme =
+    effective === "light" ? "dark" : effective === "dark" ? "bw" : "light";
   const updated = await saveSettings({ theme: nextTheme });
   applyAppearance(updated);
   return updated;
