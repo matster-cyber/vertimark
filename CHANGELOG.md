@@ -4,6 +4,15 @@ All notable changes to **VertiMark** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.2] - 2026-12-31
+
+### Fixed
+- **Smooth Cascading Flyout Submenus**:
+  - Switched flyout folder opening/closing to **incremental in-place DOM updates** instead of rebuilding the entire menu container, keeping parent columns motionless and preserving their vertical and horizontal scroll positions.
+  - Removed the CSS `width` transition on `html, body` in the popup, which caused Firefox's OS-level popup window frame to jitter/stutter while resizing.
+  - Matched root column width (`340px`) and submenu column widths (`225px`) cleanly to the popup dimensions (`340px` → `565px` → `790px`) so the root column never jumps width when a submenu opens.
+  - Added GPU-composited (`translate3d` + `opacity`) slide-in and slide-out animations for opening and closing flyout columns (including keyboard `Escape` / `ArrowLeft`).
+
 ## [1.2.1] - 2026-12-31
 
 ### Changed

@@ -56,8 +56,10 @@ function updateModeButtons(activeMode) {
 }
 
 function resizePopupForColumns(columnCount) {
-  const colWidth = 260;
-  const targetWidth = Math.min(790, Math.max(340, columnCount * colWidth + 10));
+  const rootWidth = 340;
+  const subWidth = 225;
+  const targetWidth =
+    columnCount <= 1 ? rootWidth : Math.min(790, rootWidth + (columnCount - 1) * subWidth);
   document.documentElement.style.width = `${targetWidth}px`;
   document.body.style.width = `${targetWidth}px`;
 }

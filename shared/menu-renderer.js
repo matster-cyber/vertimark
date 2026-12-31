@@ -40,7 +40,7 @@ export class VerticalMenuController {
     this.flyoutPath = [];    // Array of folder nodes currently open as cascading submenus
     this.drillStack = [];    // Array of folder nodes drilled into
     this.expandedIds = new Set();
-    this._animFlyoutDepth = null;
+    this._flyoutCloseTimer = null;
     this._animDrillDirection = null;
     this.contextMenuEl = null;
     this.toastEl = null;
@@ -94,6 +94,8 @@ export class VerticalMenuController {
   }
 
   render() {
+    clearTimeout(this._flyoutCloseTimer);
+    this._flyoutCloseTimer = null;
     this._closeContextMenu();
     this.stageEl.innerHTML = "";
 
@@ -139,78 +141,181 @@ export class VerticalMenuController {
     ];
 
     levels.forEach((level, depth) => {
-      const col = document.createElement("div");
-      col.className = "vm-flyout-column";
-      if (this._animFlyoutDepth === depth) {
-        col.classList.add("vm-anim-flyout-in");
-      }
-      col.setAttribute("role", "menu");
-      col.dataset.depth = String(depth);
-
-      if (depth > 0 && level.folder) {
-        const header = document.createElement("div");
-        header.className = "vm-flyout-header";
-
-        const titleSpan = document.createElement("span");
-        titleSpan.className = "vm-flyout-header-title";
-        titleSpan.textContent = level.title;
-        header.appendChild(titleSpan);
-
-        const directBookmarks = (level.items || []).filter((i) => i.type === "bookmark");
-        if (directBookmarks.length > 0) {
-          const openAllBtn = document.createElement("button");
-          openAllBtn.type = "button";
-          openAllBtn.className = "vm-icon-btn";
-          openAllBtn.title = `Open all ${directBookmarks.length} bookmarks in tabs`;
-          openAllBtn.appendChild(createSvgIcon("openAll", "vm-icon"));
-          openAllBtn.addEventListener("click", (e) => {
-            e.stopPropagation();
-            openAllInFolder(level.folder);
-            if (this.onAfterOpenBookmark) this.onAfterOpenBookmark();
-          });
-          header.appendChild(openAllBtn);
-        }
-
-        col.appendChild(header);
-      }
-
-      if (!level.items || level.items.length === 0) {
-        col.appendChild(this._createEmptyState(depth === 0 ? "No bookmarks found" : "Empty folder"));
-      } else {
-        const activeChildFolderId = this.flyoutPath[depth]?.id || null;
-        for (const item of level.items) {
-          const el = this._createMenuItem(item, {
-            depth,
-            isOpenFolder: item.type === "folder" && item.id === activeChildFolderId,
-            onFolderActivate: (folder) => {
-              this._toggleFlyoutFolder(depth, folder);
-            },
-          });
-          if (el) col.appendChild(el);
-        }
-      }
-
-      wrapper.appendChild(col);
+      wrapper.appendChild(this._buildFlyoutColumn(level, depth));
     });
 
-    this._animFlyoutDepth = null;
     this.stageEl.appendChild(wrapper);
 
-    // Ensure the newest submenu column is scrolled into view if overflowed horizontally
     if (wrapper.scrollWidth > wrapper.clientWidth) {
-      wrapper.scrollTo({ left: wrapper.scrollWidth, behavior: "smooth" });
+      wrapper.scrollLeft = wrapper.scrollWidth;
     }
+  }
+
+  _buildFlyoutColumn(level, depth) {
+    const col = document.createElement("div");
+    col.className = "vm-flyout-column";
+    col.setAttribute("role", "menu");
+    col.dataset.depth = String(depth);
+
+    if (depth > 0 && level.folder) {
+      const header = document.createElement("div");
+      header.className = "vm-flyout-header";
+
+      const titleSpan = document.createElement("span");
+      titleSpan.className = "vm-flyout-header-title";
+      titleSpan.textContent = level.title;
+      header.appendChild(titleSpan);
+
+      const directBookmarks = (level.items || []).filter((i) => i.type === "bookmark");
+      if (directBookmarks.length > 0) {
+        const openAllBtn = document.createElement("button");
+        openAllBtn.type = "button";
+        openAllBtn.className = "vm-icon-btn";
+        openAllBtn.title = `Open all ${directBookmarks.length} bookmarks in tabs`;
+        openAllBtn.appendChild(createSvgIcon("openAll", "vm-icon"));
+        openAllBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          openAllInFolder(level.folder);
+          if (this.onAfterOpenBookmark) this.onAfterOpenBookmark();
+        });
+        header.appendChild(openAllBtn);
+      }
+
+      col.appendChild(header);
+    }
+
+    if (!level.items || level.items.length === 0) {
+      col.appendChild(this._createEmptyState(depth === 0 ? "No bookmarks found" : "Empty folder"));
+    } else {
+      const activeChildFolderId = this.flyoutPath[depth]?.id || null;
+      for (const item of level.items) {
+        const el = this._createMenuItem(item, {
+          depth,
+          isOpenFolder: item.type === "folder" && item.id === activeChildFolderId,
+          onFolderActivate: (folder) => {
+            this._toggleFlyoutFolder(depth, folder);
+          },
+        });
+        if (el) col.appendChild(el);
+      }
+    }
+
+    return col;
+  }
+
+  _syncFlyoutColumnActiveState(col, activeFolderId) {
+    if (!col) return;
+    const folderButtons = col.querySelectorAll('.vm-item[data-node-type="folder"]');
+    for (const btn of folderButtons) {
+      const isOpen = Boolean(activeFolderId && btn.dataset.nodeId === activeFolderId);
+      const wasOpen = btn.classList.contains("is-open-folder");
+      if (isOpen === wasOpen) continue;
+      btn.classList.toggle("is-open-folder", isOpen);
+      btn.setAttribute("aria-expanded", String(isOpen));
+      const oldIcon = btn.querySelector(".vm-icon-folder");
+      if (oldIcon) {
+        oldIcon.replaceWith(createSvgIcon(isOpen ? "folderOpen" : "folder", "vm-icon vm-icon-folder"));
+      }
+    }
+  }
+
+  _prefersReducedMotion() {
+    return typeof window !== "undefined" &&
+      window.matchMedia &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  }
+
+  _flushClosingFlyoutColumns(wrapper) {
+    if (this._flyoutCloseTimer) {
+      clearTimeout(this._flyoutCloseTimer);
+      this._flyoutCloseTimer = null;
+    }
+    if (!wrapper) return;
+    wrapper.querySelectorAll(".vm-anim-flyout-out").forEach((el) => el.remove());
+  }
+
+  _closeFlyoutFromDepth(depth) {
+    const wrapper = this.stageEl.querySelector(".vm-flyout-wrapper");
+    this.flyoutPath = this.flyoutPath.slice(0, depth);
+
+    if (!wrapper) {
+      this.render();
+      return;
+    }
+
+    this._flushClosingFlyoutColumns(wrapper);
+    const parentCol = wrapper.querySelector(`.vm-flyout-column[data-depth="${depth}"]`);
+    this._syncFlyoutColumnActiveState(parentCol, null);
+
+    const closingCols = Array.from(wrapper.querySelectorAll(".vm-flyout-column")).filter(
+      (col) => Number(col.dataset.depth) > depth
+    );
+
+    if (closingCols.length === 0) {
+      this._notifyResize(1 + this.flyoutPath.length);
+      return;
+    }
+
+    if (this._prefersReducedMotion()) {
+      closingCols.forEach((col) => col.remove());
+      this._notifyResize(1 + this.flyoutPath.length);
+      return;
+    }
+
+    closingCols.forEach((col) => {
+      col.classList.remove("vm-anim-flyout-in");
+      col.classList.add("vm-anim-flyout-out");
+    });
+
+    this._flyoutCloseTimer = setTimeout(() => {
+      this._flyoutCloseTimer = null;
+      closingCols.forEach((col) => col.remove());
+      this._notifyResize(1 + this.flyoutPath.length);
+    }, 145);
   }
 
   _toggleFlyoutFolder(depth, folder) {
     if (this.flyoutPath[depth]?.id === folder.id) {
-      this.flyoutPath = this.flyoutPath.slice(0, depth);
-      this._animFlyoutDepth = null;
-    } else {
-      this.flyoutPath = [...this.flyoutPath.slice(0, depth), folder];
-      this._animFlyoutDepth = depth + 1;
+      this._closeFlyoutFromDepth(depth);
+      return;
     }
-    this.render();
+
+    const wrapper = this.stageEl.querySelector(".vm-flyout-wrapper");
+    this.flyoutPath = [...this.flyoutPath.slice(0, depth), folder];
+
+    if (!wrapper) {
+      this.render();
+      return;
+    }
+
+    this._flushClosingFlyoutColumns(wrapper);
+
+    // Keep parent columns untouched in DOM so scrollTop & layout stay completely stable
+    const parentCol = wrapper.querySelector(`.vm-flyout-column[data-depth="${depth}"]`);
+    this._syncFlyoutColumnActiveState(parentCol, folder.id);
+
+    // Remove any previously open deeper columns before appending the newly opened one
+    Array.from(wrapper.querySelectorAll(".vm-flyout-column")).forEach((col) => {
+      if (Number(col.dataset.depth) > depth) {
+        col.remove();
+      }
+    });
+
+    const newCol = this._buildFlyoutColumn(
+      { folder, title: folder.title, items: folder.children || [] },
+      depth + 1
+    );
+    newCol.classList.add("vm-anim-flyout-in");
+
+    // Resize popup cleanly once, then glide the new submenu column in smoothly
+    this._notifyResize(1 + this.flyoutPath.length);
+    wrapper.appendChild(newCol);
+
+    requestAnimationFrame(() => {
+      if (wrapper.scrollWidth > wrapper.clientWidth) {
+        wrapper.scrollTo({ left: wrapper.scrollWidth, behavior: "smooth" });
+      }
+    });
   }
 
   /* ==========================
@@ -790,8 +895,7 @@ export class VerticalMenuController {
         return;
       }
       if (this.mode === "flyout" && this.flyoutPath.length > 0) {
-        this.flyoutPath.pop();
-        this.render();
+        this._closeFlyoutFromDepth(this.flyoutPath.length - 1);
         e.preventDefault();
         return;
       }
@@ -837,11 +941,16 @@ export class VerticalMenuController {
     }
 
     if (e.key === "ArrowRight" && isMenuItem && activeEl.dataset.nodeType === "folder") {
+      const currentCol = activeEl.closest(".vm-flyout-column");
+      const nextDepth = currentCol ? Number(currentCol.dataset.depth) + 1 : null;
       if (activeEl.getAttribute("aria-expanded") !== "true") {
         activeEl.click();
       }
       requestAnimationFrame(() => {
-        const targetCol = this.stageEl.querySelector(".vm-flyout-column:last-child, .vm-menu-column");
+        const targetCol =
+          nextDepth !== null
+            ? this.stageEl.querySelector(`.vm-flyout-column[data-depth="${nextDepth}"]`)
+            : this.stageEl.querySelector(".vm-flyout-column:last-child, .vm-menu-column");
         const first = targetCol?.querySelector(".vm-item");
         if (first) first.focus();
       });
@@ -851,8 +960,8 @@ export class VerticalMenuController {
 
     if (e.key === "ArrowLeft" || (e.key === "Backspace" && this.mode === "drilldown")) {
       if (this.mode === "flyout" && this.flyoutPath.length > 0) {
-        const closingId = this.flyoutPath.pop()?.id;
-        this.render();
+        const closingId = this.flyoutPath[this.flyoutPath.length - 1]?.id;
+        this._closeFlyoutFromDepth(this.flyoutPath.length - 1);
         requestAnimationFrame(() => {
           const prevBtn = this.stageEl.querySelector(`.vm-item[data-node-id="${CSS.escape(closingId || "")}"]`);
           if (prevBtn) prevBtn.focus();

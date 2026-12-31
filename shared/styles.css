@@ -23,7 +23,8 @@
   --vm-item-pad-y: 5px;
   --vm-item-pad-x: 10px;
   --vm-font-size: 13px;
-  --vm-column-width: 260px;
+  --vm-root-column-width: 340px;
+  --vm-column-width: 225px;
   --vm-font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
 }
 
@@ -292,6 +293,12 @@ body {
   scrollbar-color: var(--vm-border) transparent;
 }
 
+.vm-flyout-column[data-depth="0"] {
+  width: var(--vm-root-column-width);
+  min-width: var(--vm-root-column-width);
+  max-width: var(--vm-root-column-width);
+}
+
 .vm-flyout-column:last-child {
   border-right: none;
 }
@@ -547,45 +554,65 @@ body {
 @keyframes vmFlyoutIn {
   from {
     opacity: 0;
-    transform: translateX(-10px);
+    transform: translate3d(-14px, 0, 0);
   }
   to {
     opacity: 1;
-    transform: translateX(0);
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes vmFlyoutOut {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(-10px, 0, 0);
   }
 }
 
 @keyframes vmDrillForward {
   from {
     opacity: 0;
-    transform: translateX(18px);
+    transform: translate3d(18px, 0, 0);
   }
   to {
     opacity: 1;
-    transform: translateX(0);
+    transform: translate3d(0, 0, 0);
   }
 }
 
 @keyframes vmDrillBack {
   from {
     opacity: 0;
-    transform: translateX(-18px);
+    transform: translate3d(-18px, 0, 0);
   }
   to {
     opacity: 1;
-    transform: translateX(0);
+    transform: translate3d(0, 0, 0);
   }
 }
 
 .vm-anim-flyout-in {
-  animation: vmFlyoutIn 0.21s cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity;
+  animation: vmFlyoutIn 0.2s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.vm-anim-flyout-out {
+  will-change: transform, opacity;
+  pointer-events: none;
+  animation: vmFlyoutOut 0.14s cubic-bezier(0.4, 0, 1, 1) both;
 }
 
 .vm-anim-drill-forward {
+  will-change: transform, opacity;
   animation: vmDrillForward 0.21s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .vm-anim-drill-back {
+  will-change: transform, opacity;
   animation: vmDrillBack 0.21s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
@@ -595,6 +622,7 @@ body {
     transition: none;
   }
   .vm-anim-flyout-in,
+  .vm-anim-flyout-out,
   .vm-anim-drill-forward,
   .vm-anim-drill-back {
     animation: none;
