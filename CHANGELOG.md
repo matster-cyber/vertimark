@@ -4,6 +4,11 @@ All notable changes to **VertiMark** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.1] - 2026-12-31
+
+### Changed
+- Updated the **Black & White** theme (`data-theme="bw"`) to a dark/charcoal gray background (`#141414` / `#1c1c1c`) with pure white text, folders, icons, and monochrome bookmark badges.
+
 ## [1.3.0] - 2026-12-31
 
 ### Added
